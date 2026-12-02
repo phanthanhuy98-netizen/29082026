@@ -2811,10 +2811,9 @@ window.selectStoreDirectly = async function(storeId, event) {
       const pName = s.pinnedByName ? `[${s.pinnedByCode || ''}] ${s.pinnedByName}${timeGhim}` : 'Chưa có';
       const hasLat = Boolean(s.lat && Number(s.lat) !== 0);
       const st = window.getStoreMonthlyStats(s);
-      const badge = st.orderCount === 0
-        ? `<span style="color:var(--rose); font-weight:800;">🔴 Chưa ghé (chưa có đơn tháng này)</span>`
-        : `<span style="color:var(--emerald); font-weight:800;">🟢 Đã ghé: ${st.orderCount} đơn (${st.lastBy} - ${st.daysAgo === 0 ? 'Hôm nay' : st.daysAgo + ' ngày trước'})</span>`;
-
+     const badge = st.orderCount === 0
+        ? `<span style="color:var(--rose); font-weight:800;"><i class="fa-solid fa-circle-exclamation"></i> Chưa có đơn tháng này</span>`
+        : `<span style="color:var(--emerald); font-weight:800;"><i class="fa-solid fa-circle-check"></i> Đã có đơn: ${st.orderCount} đơn (${st.lastBy} - ${st.daysAgo === 0 ? 'Hôm nay' : st.daysAgo + ' ngày trước'})</span>`;
       return `
         <div class="mobile-item-card" style="display:flex; flex-direction:column; gap:8px; border:1px solid ${isClosest ? 'rgba(5, 150, 105, 0.4)' : 'var(--card-border)'};">
           <div style="display:flex; justify-content:space-between; align-items:center;">
@@ -15622,13 +15621,19 @@ window.logStoreInteraction = async function(storeId, type, event) {
   } catch (err) {}
 };
 
-window._showSalesRouteBreakdown = false;
+window._customRouteSortMode = 'code'; // 'code' | 'unvisited'
 
 window.toggleCustomRouteDropdown = function(event) {
   if (event) event.stopPropagation();
   const dd = document.getElementById('customRouteDropdown');
   if (!dd) return;
   dd.classList.toggle('hidden');
+};
+
+window.setCustomRouteSortMode = function(mode, event) {
+  if (event) event.stopPropagation();
+  window._customRouteSortMode = mode;
+  if (typeof filterSalesCustomers === 'function') filterSalesCustomers();
 };
 
 window.selectCustomRoute = function(rCode) {
@@ -15654,21 +15659,6 @@ if (!window._customRouteOutsideBound) {
 window.setSalesVisitFilterMode = function(mode) {
   window._salesVisitFilterMode = mode;
   window._salesCustomerDisplayLimit = 20;
-  if (typeof filterSalesCustomers === 'function') filterSalesCustomers();
-};
-
-window.toggleSalesRouteBreakdown = function() {
-  window._showSalesRouteBreakdown = !window._showSalesRouteBreakdown;
-  if (typeof filterSalesCustomers === 'function') filterSalesCustomers();
-};
-
-window.selectRouteFromBreakdown = function(rCode, unvisitedCount) {
-  selectedRouteCode = String(rCode || '').trim();
-  const hiddenInp = document.getElementById('routeSelectBox');
-  if (hiddenInp) hiddenInp.value = selectedRouteCode;
-  window._salesVisitFilterMode = unvisitedCount > 0 ? 'unvisited' : 'visited';
-  window._salesCustomerDisplayLimit = 20;
-  window._showSalesRouteBreakdown = false;
   if (typeof filterSalesCustomers === 'function') filterSalesCustomers();
 };
 
@@ -15698,7 +15688,6 @@ window.updateSalesRouteVisitSummary = function(matchedAllStores) {
   const box = document.getElementById('salesRouteVisitSummary');
   if (!box) return;
 
-  // 1. Tính tổng cho tập khách đang lọc hiện tại
   const total = matchedAllStores.length;
   let visited = 0;
   matchedAllStores.forEach(item => {
@@ -15710,7 +15699,6 @@ window.updateSalesRouteVisitSummary = function(matchedAllStores) {
   const mode = window._salesVisitFilterMode || 'all';
   const { monthStr } = window.getVnTodayAndMonth();
 
-  // 2. Tính chi tiết cho TỪNG TUYẾN
   const isSales = currentUser && currentUser.role === 'sales';
   const assignedRouteSet = isSales
     ? new Set((currentUser.assignedRoutes || []).map(r => String(r).trim().toUpperCase()).filter(Boolean))
@@ -15738,7 +15726,6 @@ window.updateSalesRouteVisitSummary = function(matchedAllStores) {
   });
   sortedRouteKeys.sort((a, b) => b.length - a.length);
 
-  let otherStat = { total: 0, visited: 0, unvisited: 0 };
   let allScopeTotal = 0;
   let allScopeVisited = 0;
 
@@ -15765,18 +15752,13 @@ window.updateSalesRouteVisitSummary = function(matchedAllStores) {
       rObj.total++;
       if (hasOrder) rObj.visited++;
       else rObj.unvisited++;
-    } else {
-      otherStat.total++;
-      if (hasOrder) otherStat.visited++;
-      else otherStat.unvisited++;
     }
   }
 
-  // 3. Hàm dựng nhãn màu chuyên nghiệp cho từng dòng tuyến
   const buildRouteStatusBadges = (vis, tot) => {
     const rem = Math.max(0, tot - vis);
     if (tot > 0 && rem === 0) {
-      return `<span style="background:#059669; color:#FFFFFF; padding:3px 9px; border-radius:6px; font-size:11.5px; font-weight:900; white-space:nowrap;">✅ Xong ${vis}/${tot}</span>`;
+      return `<span style="background:#059669; color:#FFFFFF; padding:3px 9px; border-radius:6px; font-size:11.5px; font-weight:900; white-space:nowrap;"><i class="fa-solid fa-check"></i> Xong ${vis}/${tot}</span>`;
     }
     const hasOrdStyle = vis > 0
       ? 'background:rgba(5,150,105,0.12); color:#047857; border:1px solid rgba(5,150,105,0.28);'
@@ -15787,7 +15769,6 @@ window.updateSalesRouteVisitSummary = function(matchedAllStores) {
     `;
   };
 
-  // 4. Cập nhật ô hiển thị Tuyến đang chọn (Trigger) & danh sách Dropdown nhiều màu
   const activeRouteKey = String(selectedRouteCode || '').trim().toUpperCase();
   const triggerEl = document.getElementById('customRouteTrigger');
   const dropdownListEl = document.getElementById('customRouteDropdownList');
@@ -15796,7 +15777,7 @@ window.updateSalesRouteVisitSummary = function(matchedAllStores) {
     if (!activeRouteKey || !routeStatMap.has(activeRouteKey)) {
       triggerEl.innerHTML = `
         <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px; flex:1; min-width:0;">
-          <span style="font-weight:900; color:var(--primary); font-size:14px;">🌐 Tất cả tuyến</span>
+          <span style="font-weight:900; color:var(--primary); font-size:14px;"><i class="fa-solid fa-earth-asia"></i> Tất cả tuyến</span>
           <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
             ${buildRouteStatusBadges(allScopeVisited, allScopeTotal)}
           </div>
@@ -15821,17 +15802,38 @@ window.updateSalesRouteVisitSummary = function(matchedAllStores) {
   }
 
   if (dropdownListEl) {
+    const sortMode = window._customRouteSortMode || 'code';
     const isAllSelected = !activeRouteKey;
+
+    const sortBarHtml = `
+      <div onclick="event.stopPropagation()" style="display:flex; justify-content:space-between; align-items:center; gap:6px; padding:4px 6px 8px; border-bottom:1px dashed var(--card-border); margin-bottom:4px;">
+        <span style="font-size:11.5px; font-weight:800; color:var(--text-muted);">Sắp xếp tuyến:</span>
+        <div style="display:flex; gap:4px;">
+          <button type="button" class="btn btn-sm" onclick="setCustomRouteSortMode('code', event)" style="padding:3px 9px; font-size:11px; background:${sortMode==='code'?'var(--primary)':'#E2E8F0'}; color:${sortMode==='code'?'#fff':'#1E293B'};">Theo mã</button>
+          <button type="button" class="btn btn-sm" onclick="setCustomRouteSortMode('unvisited', event)" style="padding:3px 9px; font-size:11px; background:${sortMode==='unvisited'?'var(--rose)':'rgba(225,29,72,0.1)'}; color:${sortMode==='unvisited'?'#fff':'var(--rose)'};">Còn nhiều nhất</button>
+        </div>
+      </div>
+    `;
+
     const allRowHtml = `
       <div onclick="selectCustomRoute('')" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; padding:10px 12px; border-radius:9px; cursor:pointer; background:${isAllSelected ? 'rgba(37,99,235,0.1)' : 'var(--panel-bg)'}; border:1px solid ${isAllSelected ? 'var(--primary)' : 'var(--card-border)'}; border-left:4px solid var(--primary);">
-        <span style="font-weight:900; color:var(--primary); font-size:13.5px;">🌐 Tất cả tuyến</span>
+        <span style="font-weight:900; color:var(--primary); font-size:13.5px;"><i class="fa-solid fa-earth-asia"></i> Tất cả tuyến</span>
         <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
           ${buildRouteStatusBadges(allScopeVisited, allScopeTotal)}
         </div>
       </div>
     `;
 
-    const routeRowsHtml = originalRouteOrder.map(rCode => {
+    let displayOrder = [...originalRouteOrder];
+    if (sortMode === 'unvisited') {
+      displayOrder.sort((a, b) => {
+        const ra = routeStatMap.get(a);
+        const rb = routeStatMap.get(b);
+        return (rb.unvisited - ra.unvisited) || a.localeCompare(b, 'vi');
+      });
+    }
+
+    const routeRowsHtml = displayOrder.map(rCode => {
       const r = routeStatMap.get(rCode);
       const isSel = activeRouteKey === r.code;
       const leftColor = r.total > 0 && r.unvisited === 0 ? '#059669' : (r.visited > 0 ? '#D97706' : '#E11D48');
@@ -15848,71 +15850,21 @@ window.updateSalesRouteVisitSummary = function(matchedAllStores) {
       `;
     }).join('');
 
-    dropdownListEl.innerHTML = allRowHtml + routeRowsHtml;
+    dropdownListEl.innerHTML = sortBarHtml + allRowHtml + routeRowsHtml;
   }
-
-  // 5. Bảng "Từng tuyến" (xếp tuyến còn sót nhiều nhất lên đầu)
-  const routeListSorted = Array.from(routeStatMap.values())
-    .filter(r => r.total > 0)
-    .sort((a, b) => (b.unvisited - a.unvisited) || a.code.localeCompare(b.code, 'vi'));
-
-  const incompleteRoutesCount = routeListSorted.filter(r => r.unvisited > 0).length;
-
-  const breakdownHtml = window._showSalesRouteBreakdown ? `
-    <div style="border-top:1px dashed var(--card-border); padding-top:8px; display:flex; flex-direction:column; gap:6px; max-height:260px; overflow-y:auto;">
-      <div style="display:flex; justify-content:space-between; align-items:center; font-size:11px; color:var(--text-muted); font-weight:700;">
-        <span>Bấm vào tuyến để lọc ngay các tiệm chưa có đơn:</span>
-        ${selectedRouteCode ? `<button type="button" class="btn btn-sm" style="padding:2px 8px; font-size:10.5px;" onclick="selectRouteFromBreakdown('', 1)">Xem tất cả</button>` : ''}
-      </div>
-      ${routeListSorted.map(r => {
-        const rPct = r.total > 0 ? (r.visited / r.total) * 100 : 0;
-        const rCol = r.unvisited === 0 ? 'var(--emerald)' : (rPct >= 50 ? 'var(--amber)' : 'var(--rose)');
-        const isSelected = activeRouteKey === r.code;
-        return `
-          <div onclick="selectRouteFromBreakdown('${r.code}', ${r.unvisited})" style="background:${isSelected ? 'rgba(37,99,235,0.08)' : 'var(--panel-bg)'}; border:1px solid ${isSelected ? 'var(--primary)' : 'var(--card-border)'}; border-left:4px solid ${rCol}; border-radius:8px; padding:8px 10px; cursor:pointer; display:flex; flex-direction:column; gap:5px;">
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
-              <div style="display:flex; align-items:center; gap:6px; min-width:0;">
-                <span style="background:rgba(37,99,235,0.12); color:#1D4ED8; padding:2px 7px; border-radius:5px; font-size:11.5px; font-weight:900;">${r.code}</span>
-                <span style="font-size:13px; font-weight:800; color:var(--text-main);">${r.name || 'Tuyến ' + r.code}</span>
-              </div>
-              <div style="display:flex; align-items:center; gap:5px;">
-                ${buildRouteStatusBadges(r.visited, r.total)}
-              </div>
-            </div>
-            <div style="display:flex; align-items:center; gap:8px;">
-              <div style="flex:1; height:5px; background:rgba(0,0,0,0.06); border-radius:3px; overflow:hidden;">
-                <div style="height:100%; width:${Math.min(rPct, 100)}%; background:${rCol}; border-radius:3px;"></div>
-              </div>
-              <span style="font-size:11px; font-weight:800; color:${rCol}; white-space:nowrap;">${rPct.toFixed(0)}%</span>
-            </div>
-          </div>
-        `;
-      }).join('')}
-      ${otherStat.total > 0 ? `
-        <div style="font-size:11.5px; color:var(--text-muted); background:rgba(0,0,0,0.03); padding:6px 10px; border-radius:8px; display:flex; justify-content:space-between;">
-          <span>Khách chưa khớp mã tuyến:</span>
-          <b>Có đơn ${otherStat.visited}/${otherStat.total} • Còn ${otherStat.unvisited}</b>
-        </div>
-      ` : ''}
-    </div>
-  ` : '';
 
   box.innerHTML = `
     <div style="background:var(--card-bg); border:1px solid var(--card-border); border-left:4px solid ${barColor}; border-radius:12px; padding:10px 12px; margin-bottom:10px; display:flex; flex-direction:column; gap:8px;">
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
         <div style="font-size:12.5px; font-weight:800; color:var(--text-main);">
-          📊 ${selectedRouteCode ? `Tuyến ${selectedRouteCode}` : 'Tất cả tuyến'} (T${monthStr.split('-')[1]}):
+          <i class="fa-solid fa-chart-simple" style="color:${barColor};"></i>
+          Tiến độ tháng ${monthStr.split('-')[1]}:
           <span style="color:${barColor}; font-weight:900; margin-left:4px;">${pct.toFixed(1)}%</span>
-          <span style="color:var(--text-muted); font-weight:700;">(${visited}/${total} có đơn)</span>
+          <span style="color:var(--text-muted); font-weight:700;">(${visited}/${total} tiệm có đơn)</span>
         </div>
-        <div style="display:flex; gap:6px; align-items:center;">
-          <button type="button" class="btn btn-sm" style="background:${window._showSalesRouteBreakdown ? 'var(--primary)' : 'rgba(124,58,237,0.1)'}; color:${window._showSalesRouteBreakdown ? '#fff' : 'var(--purple)'}; padding:4px 10px; font-size:11.5px; font-weight:800;" onclick="toggleSalesRouteBreakdown()">
-            <i class="fa-solid fa-list-check"></i> Từng tuyến (${incompleteRoutesCount})
-          </button>
-          <button id="btnSyncSalesVisits" type="button" class="btn btn-sm" style="background:rgba(37,99,235,0.1); color:var(--primary); padding:4px 10px; font-size:11.5px; font-weight:800;" onclick="refreshSalesVisitStatus()" title="Kéo đơn mới nhất của cả đội Sales">
-            <i class="fa-solid fa-rotate"></i> Cập nhật
-          </button>
-        </div>
+        <button id="btnSyncSalesVisits" type="button" class="btn btn-sm" style="background:rgba(37,99,235,0.1); color:var(--primary); padding:4px 10px; font-size:11.5px; font-weight:800;" onclick="refreshSalesVisitStatus()" title="Kéo đơn mới nhất của cả đội Sales">
+          <i class="fa-solid fa-rotate"></i> Cập nhật
+        </button>
       </div>
 
       <div style="width:100%; height:6px; background:rgba(0,0,0,0.06); border-radius:4px; overflow:hidden;">
@@ -15920,18 +15872,16 @@ window.updateSalesRouteVisitSummary = function(matchedAllStores) {
       </div>
 
       <div style="display:flex; gap:6px; flex-wrap:wrap;">
-        <button type="button" class="btn btn-sm" onclick="setSalesVisitFilterMode('all')" style="flex:1; justify-content:center; padding:6px 8px; font-size:11.5px; font-weight:800; background:${mode==='all'?'var(--primary)':'#E2E8F0'}; color:${mode==='all'?'#fff':'#1E293B'};">
-          Tất cả (${total})
+        <button type="button" class="btn btn-sm" onclick="setSalesVisitFilterMode('all')" style="flex:1; justify-content:center; padding:7px 8px; font-size:12px; font-weight:800; background:${mode==='all'?'var(--primary)':'#E2E8F0'}; color:${mode==='all'?'#fff':'#1E293B'};">
+          <i class="fa-solid fa-layer-group"></i> Tất cả (${total})
         </button>
-        <button type="button" class="btn btn-sm" onclick="setSalesVisitFilterMode('unvisited')" style="flex:1; justify-content:center; padding:6px 8px; font-size:11.5px; font-weight:800; background:${mode==='unvisited'?'var(--rose)':'rgba(225,29,72,0.1)'}; color:${mode==='unvisited'?'#fff':'var(--rose)'};">
-          🔴 Chưa đơn (${unvisited})
+        <button type="button" class="btn btn-sm" onclick="setSalesVisitFilterMode('unvisited')" style="flex:1; justify-content:center; padding:7px 8px; font-size:12px; font-weight:800; background:${mode==='unvisited'?'var(--rose)':'rgba(225,29,72,0.1)'}; color:${mode==='unvisited'?'#fff':'var(--rose)'};">
+          <i class="fa-solid fa-circle-exclamation"></i> Chưa đơn (${unvisited})
         </button>
-        <button type="button" class="btn btn-sm" onclick="setSalesVisitFilterMode('visited')" style="flex:1; justify-content:center; padding:6px 8px; font-size:11.5px; font-weight:800; background:${mode==='visited'?'var(--emerald)':'rgba(5,150,105,0.1)'}; color:${mode==='visited'?'#fff':'var(--emerald)'};">
-          🟢 Đã đơn (${visited})
+        <button type="button" class="btn btn-sm" onclick="setSalesVisitFilterMode('visited')" style="flex:1; justify-content:center; padding:7px 8px; font-size:12px; font-weight:800; background:${mode==='visited'?'var(--emerald)':'rgba(5,150,105,0.1)'}; color:${mode==='visited'?'#fff':'var(--emerald)'};">
+          <i class="fa-solid fa-circle-check"></i> Đã đơn (${visited})
         </button>
       </div>
-
-      ${breakdownHtml}
     </div>
   `;
 };
