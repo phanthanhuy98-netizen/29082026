@@ -2688,7 +2688,7 @@ window.selectStoreDirectly = async function(storeId, event) {
     clearTimeout(searchDebounceTimer);
     searchDebounceTimer = setTimeout(() => {
       filterSalesCustomers(val);
-    }, 300);
+    }, 100);
   };
 
   window._salesCustomerDisplayLimit = 20;
@@ -15454,11 +15454,11 @@ window.monthlyVisitLogs = [];
 window._salesOnlyUnvisited = false;
 
 window.getVnTodayAndMonth = function() {
-  const vn = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Ho_Chi_Minh" }));
-  const y = vn.getFullYear();
-  const m = String(vn.getMonth() + 1).padStart(2, '0');
-  const d = String(vn.getDate()).padStart(2, '0');
-  return { todayStr: `${y}-${m}-${d}`, monthStr: `${y}-${m}` };
+  const vn = new Date(Date.now() + 7 * 3600000);
+  const y = vn.getUTCFullYear();
+  const m = String(vn.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(vn.getUTCDate()).padStart(2, '0');
+  return { todayStr: `${y}-${m}-${d}`, monthStr: `${y}-${m}`, todayUtcMs: Date.UTC(y, vn.getUTCMonth(), vn.getUTCDate()) };
 };
 
 window.loadMonthlyVisitLogs = async function(forceRefresh = false) {
@@ -15468,7 +15468,6 @@ window.loadMonthlyVisitLogs = async function(forceRefresh = false) {
     const lastSyncKey = `dms_visit_logs_sync_${monthStr}`;
     const lastSync = Number(localStorage.getItem(lastSyncKey) || 0);
 
-    // Chỉ tải lại từ Firestore nếu ép làm mới hoặc đã quá 15 phút (tiết kiệm Read)
     if (!forceRefresh && Date.now() - lastSync < 15 * 60 * 1000) {
       const cached = localStorage.getItem(cacheKey);
       if (cached) {
@@ -15482,24 +15481,29 @@ window.loadMonthlyVisitLogs = async function(forceRefresh = false) {
     window.monthlyVisitLogs = snap.docs.map(d => ({ id: d.id, ...d.data() }));
     localStorage.setItem(cacheKey, JSON.stringify(window.monthlyVisitLogs));
     localStorage.setItem(lastSyncKey, String(Date.now()));
+    window._monthlyStatsIndex = null;
   } catch (e) {
     console.warn("Lỗi tải visitLogs:", e);
   }
 };
 
 window._monthlyStatsIndex = null;
-window._monthlyStatsBuiltAt = 0;
+window._monthlyStatsVer = 0;
+const EMPTY_STORE_MONTHLY_STAT = Object.freeze({
+  visitCount: 0, orderCount: 0, callCount: 0, lastDate: '', lastBy: '', daysAgo: null
+});
 
 window.getStoreMonthlyStats = function(store) {
-  const { todayStr, monthStr } = window.getVnTodayAndMonth();
-  const nowMs = Date.now();
+  const { todayStr, monthStr, todayUtcMs } = window.getVnTodayAndMonth();
+  const ordersLen = (orders || []).length;
+  const logsLen = (window.monthlyVisitLogs || []).length;
 
-  // Tự gom chỉ mục 1 lần cho toàn bộ orders trong tháng (cache 1.5 giây để không lặp lại cho từng tiệm)
+  // Chỉ tính lại khi qua ngày mới, có đơn/log mới hoặc khi có lệnh reset (_monthlyStatsIndex = null)
   if (
     !window._monthlyStatsIndex ||
-    window._monthlyStatsIndex.monthStr !== monthStr ||
-    window._monthlyStatsIndex.ordersLen !== (orders || []).length ||
-    (nowMs - window._monthlyStatsBuiltAt) > 1500
+    window._monthlyStatsIndex.todayStr !== todayStr ||
+    window._monthlyStatsIndex.ordersLen !== ordersLen ||
+    window._monthlyStatsIndex.logsLen !== logsLen
   ) {
     const byId = new Map();
     const byCode = new Map();
@@ -15508,7 +15512,7 @@ window.getStoreMonthlyStats = function(store) {
     const getOrCreate = (map, key) => {
       let obj = map.get(key);
       if (!obj) {
-        obj = { orderCount: 0, lastOrderDate: '', lastOrderBy: '', callCount: 0 };
+        obj = { visitCount: 0, orderCount: 0, callCount: 0, lastDate: '', lastBy: '', daysAgo: null };
         map.set(key, obj);
       }
       return obj;
@@ -15539,17 +15543,19 @@ window.getStoreMonthlyStats = function(store) {
       if (oStoreId) {
         const st = getOrCreate(byId, oStoreId);
         st.orderCount++;
-        if (!st.lastOrderDate || normDate >= st.lastOrderDate) {
-          st.lastOrderDate = normDate;
-          st.lastOrderBy = rep;
+        st.visitCount = st.orderCount;
+        if (!st.lastDate || normDate >= st.lastDate) {
+          st.lastDate = normDate;
+          st.lastBy = rep;
         }
       }
       if (oCode) {
         const st = getOrCreate(byCode, oCode);
         st.orderCount++;
-        if (!st.lastOrderDate || normDate >= st.lastOrderDate) {
-          st.lastOrderDate = normDate;
-          st.lastOrderBy = rep;
+        st.visitCount = st.orderCount;
+        if (!st.lastDate || normDate >= st.lastDate) {
+          st.lastDate = normDate;
+          st.lastBy = rep;
         }
       }
     });
@@ -15562,33 +15568,43 @@ window.getStoreMonthlyStats = function(store) {
       if (lCode && lCode !== lId) getOrCreate(byCode, lCode).callCount++;
     });
 
-    window._monthlyStatsIndex = { monthStr, ordersLen: (orders || []).length, byId, byCode };
-    window._monthlyStatsBuiltAt = nowMs;
+    // Tính sẵn số ngày trước 1 lần duy nhất (không parse Date lặp lại khi lọc)
+    const finalizeDaysAgo = (map) => {
+      for (const st of map.values()) {
+        if (st.lastDate) {
+          const p = st.lastDate.split('-');
+          if (p.length === 3) {
+            const dMs = Date.UTC(Number(p[0]), Number(p[1]) - 1, Number(p[2]));
+            st.daysAgo = Math.max(0, Math.round((todayUtcMs - dMs) / 86400000));
+          }
+        }
+      }
+    };
+    finalizeDaysAgo(byId);
+    finalizeDaysAgo(byCode);
+
+    window._monthlyStatsVer = (window._monthlyStatsVer || 0) + 1;
+    window._monthlyStatsIndex = {
+      ver: window._monthlyStatsVer,
+      todayStr,
+      monthStr,
+      ordersLen,
+      logsLen,
+      byId,
+      byCode
+    };
   }
 
+  if (!store) return EMPTY_STORE_MONTHLY_STAT;
   const sId = String(store.id || '').trim().toUpperCase();
   const sCode = String(store.code || '').trim().toUpperCase();
-  const stat =
-  (sCode && window._monthlyStatsIndex.byCode.get(sCode)) ||
-  (sId && window._monthlyStatsIndex.byId.get(sId)) ||
-  (sCode && window._monthlyStatsIndex.byId.get(sCode)) ||
-  { orderCount: 0, lastOrderDate: '', lastOrderBy: '', callCount: 0 };
 
-  let daysAgo = null;
-  if (stat.lastOrderDate) {
-    const d1 = new Date(todayStr + 'T00:00:00');
-    const d2 = new Date(stat.lastOrderDate + 'T00:00:00');
-    daysAgo = Math.max(0, Math.round((d1 - d2) / 86400000));
-  }
-
-  return {
-    visitCount: stat.orderCount,
-    orderCount: stat.orderCount,
-    callCount: stat.callCount,
-    lastDate: stat.lastOrderDate,
-    lastBy: stat.lastOrderBy,
-    daysAgo
-  };
+  return (
+    (sCode && window._monthlyStatsIndex.byCode.get(sCode)) ||
+    (sId && window._monthlyStatsIndex.byId.get(sId)) ||
+    (sCode && window._monthlyStatsIndex.byId.get(sCode)) ||
+    EMPTY_STORE_MONTHLY_STAT
+  );
 };
 
 window.logStoreInteraction = async function(storeId, type, event) {
@@ -15684,96 +15700,124 @@ window.refreshSalesVisitStatus = async function() {
   }
 };
 
+window._salesRouteDataCache = null;
+window._salesRouteRenderKey = '';
+
 window.updateSalesRouteVisitSummary = function(matchedAllStores) {
   const box = document.getElementById('salesRouteVisitSummary');
   if (!box) return;
 
+  // Đảm bảo chỉ mục tháng đã sẵn sàng
+  window.getStoreMonthlyStats(null);
+  const statsVer = window._monthlyStatsIndex ? window._monthlyStatsIndex.ver : 0;
+  const { monthStr } = window.getVnTodayAndMonth();
+
+  // 1. Tính tổng cho tập khách đang lọc hiện tại (O(1) siêu nhanh)
   const total = matchedAllStores.length;
   let visited = 0;
-  matchedAllStores.forEach(item => {
-    if (window.getStoreMonthlyStats(item.store).orderCount > 0) visited++;
-  });
+  for (let i = 0; i < total; i++) {
+    if (window.getStoreMonthlyStats(matchedAllStores[i].store).orderCount > 0) visited++;
+  }
   const unvisited = total - visited;
   const pct = total > 0 ? (visited / total) * 100 : 0;
   const barColor = pct >= 80 ? 'var(--emerald)' : (pct >= 40 ? 'var(--amber)' : 'var(--rose)');
   const mode = window._salesVisitFilterMode || 'all';
-  const { monthStr } = window.getVnTodayAndMonth();
 
+  // 2. Cache dữ liệu 39 tuyến: chỉ quét lại khi có đơn mới / đổi danh sách KH / đổi tuyến
   const isSales = currentUser && currentUser.role === 'sales';
-  const assignedRouteSet = isSales
-    ? new Set((currentUser.assignedRoutes || []).map(r => String(r).trim().toUpperCase()).filter(Boolean))
-    : null;
+  const assignedKey = isSales ? (currentUser.assignedRoutes || []).join(',') : 'ALL';
+  const dataCacheKey = `${statsVer}_${storeIndexMap.size}_${(routeGroupsList || []).length}_${assignedKey}`;
 
-  const routeStatMap = new Map();
-  const sortedRouteKeys = [];
-  const originalRouteOrder = [];
+  if (!window._salesRouteDataCache || window._salesRouteDataCache.key !== dataCacheKey) {
+    const assignedRouteSet = isSales
+      ? new Set((currentUser.assignedRoutes || []).map(r => String(r).trim().toUpperCase()).filter(Boolean))
+      : null;
 
-  (Array.isArray(routeGroupsList) ? routeGroupsList : []).forEach(r => {
-    const rCode = String(r.nhomDoiTuong || '').trim().toUpperCase();
-    if (!rCode) return;
-    if (isSales && !assignedRouteSet.has(rCode)) return;
-    if (!routeStatMap.has(rCode)) {
-      routeStatMap.set(rCode, {
-        code: rCode,
-        name: r.noiDung || '',
-        total: 0,
-        visited: 0,
-        unvisited: 0
-      });
-      sortedRouteKeys.push(rCode);
-      originalRouteOrder.push(rCode);
-    }
-  });
-  sortedRouteKeys.sort((a, b) => b.length - a.length);
+    const routeStatMap = new Map();
+    const sortedRouteKeys = [];
+    const originalRouteOrder = [];
 
-  let allScopeTotal = 0;
-  let allScopeVisited = 0;
+    (Array.isArray(routeGroupsList) ? routeGroupsList : []).forEach(r => {
+      const rCode = String(r.nhomDoiTuong || '').trim().toUpperCase();
+      if (!rCode) return;
+      if (isSales && !assignedRouteSet.has(rCode)) return;
+      if (!routeStatMap.has(rCode)) {
+        routeStatMap.set(rCode, {
+          code: rCode,
+          name: r.noiDung || '',
+          total: 0,
+          visited: 0,
+          unvisited: 0
+        });
+        sortedRouteKeys.push(rCode);
+        originalRouteOrder.push(rCode);
+      }
+    });
+    sortedRouteKeys.sort((a, b) => b.length - a.length);
 
-  for (const entry of storeIndexMap.values()) {
-    const s = entry.store;
-    const sCodeUpper = String(s.code || '').trim().toUpperCase();
+    let allScopeTotal = 0;
+    let allScopeVisited = 0;
 
-    let matchedKey = null;
-    for (let i = 0; i < sortedRouteKeys.length; i++) {
-      if (sCodeUpper.startsWith(sortedRouteKeys[i])) {
-        matchedKey = sortedRouteKeys[i];
-        break;
+    for (const entry of storeIndexMap.values()) {
+      const s = entry.store;
+      const sCodeUpper = String(s.code || '').trim().toUpperCase();
+
+      let matchedKey = null;
+      for (let i = 0; i < sortedRouteKeys.length; i++) {
+        if (sCodeUpper.startsWith(sortedRouteKeys[i])) {
+          matchedKey = sortedRouteKeys[i];
+          break;
+        }
+      }
+
+      if (isSales && !matchedKey) continue;
+
+      const hasOrder = window.getStoreMonthlyStats(s).orderCount > 0;
+      allScopeTotal++;
+      if (hasOrder) allScopeVisited++;
+
+      if (matchedKey) {
+        const rObj = routeStatMap.get(matchedKey);
+        rObj.total++;
+        if (hasOrder) rObj.visited++;
+        else rObj.unvisited++;
       }
     }
 
-    if (isSales && !matchedKey) continue;
-
-    const hasOrder = window.getStoreMonthlyStats(s).orderCount > 0;
-    allScopeTotal++;
-    if (hasOrder) allScopeVisited++;
-
-    if (matchedKey) {
-      const rObj = routeStatMap.get(matchedKey);
-      rObj.total++;
-      if (hasOrder) rObj.visited++;
-      else rObj.unvisited++;
-    }
+    window._salesRouteDataCache = {
+      key: dataCacheKey,
+      routeStatMap,
+      originalRouteOrder,
+      allScopeTotal,
+      allScopeVisited
+    };
+    window._salesRouteRenderKey = '';
   }
 
-  const buildRouteStatusBadges = (vis, tot) => {
-    const rem = Math.max(0, tot - vis);
-    if (tot > 0 && rem === 0) {
-      return `<span style="background:#059669; color:#FFFFFF; padding:3px 9px; border-radius:6px; font-size:11.5px; font-weight:900; white-space:nowrap;"><i class="fa-solid fa-check"></i> Xong ${vis}/${tot}</span>`;
-    }
-    const hasOrdStyle = vis > 0
-      ? 'background:rgba(5,150,105,0.12); color:#047857; border:1px solid rgba(5,150,105,0.28);'
-      : 'background:rgba(100,116,139,0.12); color:#475569; border:1px solid rgba(100,116,139,0.22);';
-    return `
-      <span style="${hasOrdStyle} padding:3px 8px; border-radius:6px; font-size:11.5px; font-weight:800; white-space:nowrap;">Có đơn ${vis}/${tot}</span>
-      <span style="background:rgba(225,29,72,0.12); color:#BE123C; border:1px solid rgba(225,29,72,0.28); padding:3px 8px; border-radius:6px; font-size:11.5px; font-weight:900; white-space:nowrap;">Còn ${rem}</span>
-    `;
-  };
-
+  // 3. Chỉ vẽ lại Dropdown Tuyến khi thực sự đổi tuyến / đổi kiểu sắp xếp / có số liệu mới
   const activeRouteKey = String(selectedRouteCode || '').trim().toUpperCase();
+  const sortMode = window._customRouteSortMode || 'code';
   const triggerEl = document.getElementById('customRouteTrigger');
   const dropdownListEl = document.getElementById('customRouteDropdownList');
+  const desiredRenderKey = `${dataCacheKey}|${activeRouteKey}|${sortMode}`;
 
-  if (triggerEl) {
+  if (triggerEl && dropdownListEl && (window._salesRouteRenderKey !== desiredRenderKey || dropdownListEl.childElementCount === 0)) {
+    const { routeStatMap, originalRouteOrder, allScopeTotal, allScopeVisited } = window._salesRouteDataCache;
+
+    const buildRouteStatusBadges = (vis, tot) => {
+      const rem = Math.max(0, tot - vis);
+      if (tot > 0 && rem === 0) {
+        return `<span style="background:#059669; color:#FFFFFF; padding:3px 9px; border-radius:6px; font-size:11.5px; font-weight:900; white-space:nowrap;"><i class="fa-solid fa-check"></i> Xong ${vis}/${tot}</span>`;
+      }
+      const hasOrdStyle = vis > 0
+        ? 'background:rgba(5,150,105,0.12); color:#047857; border:1px solid rgba(5,150,105,0.28);'
+        : 'background:rgba(100,116,139,0.12); color:#475569; border:1px solid rgba(100,116,139,0.22);';
+      return `
+        <span style="${hasOrdStyle} padding:3px 8px; border-radius:6px; font-size:11.5px; font-weight:800; white-space:nowrap;">Có đơn ${vis}/${tot}</span>
+        <span style="background:rgba(225,29,72,0.12); color:#BE123C; border:1px solid rgba(225,29,72,0.28); padding:3px 8px; border-radius:6px; font-size:11.5px; font-weight:900; white-space:nowrap;">Còn ${rem}</span>
+      `;
+    };
+
     if (!activeRouteKey || !routeStatMap.has(activeRouteKey)) {
       triggerEl.innerHTML = `
         <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px; flex:1; min-width:0;">
@@ -15799,12 +15843,8 @@ window.updateSalesRouteVisitSummary = function(matchedAllStores) {
         <i class="fa-solid fa-chevron-down" style="color:var(--text-muted); font-size:13px; flex-shrink:0;"></i>
       `;
     }
-  }
 
-  if (dropdownListEl) {
-    const sortMode = window._customRouteSortMode || 'code';
     const isAllSelected = !activeRouteKey;
-
     const sortBarHtml = `
       <div onclick="event.stopPropagation()" style="display:flex; justify-content:space-between; align-items:center; gap:6px; padding:4px 6px 8px; border-bottom:1px dashed var(--card-border); margin-bottom:4px;">
         <span style="font-size:11.5px; font-weight:800; color:var(--text-muted);">Sắp xếp tuyến:</span>
@@ -15851,8 +15891,10 @@ window.updateSalesRouteVisitSummary = function(matchedAllStores) {
     }).join('');
 
     dropdownListEl.innerHTML = sortBarHtml + allRowHtml + routeRowsHtml;
+    window._salesRouteRenderKey = desiredRenderKey;
   }
 
+  // 4. Cập nhật thanh tiến độ & 3 nút lọc
   box.innerHTML = `
     <div style="background:var(--card-bg); border:1px solid var(--card-border); border-left:4px solid ${barColor}; border-radius:12px; padding:10px 12px; margin-bottom:10px; display:flex; flex-direction:column; gap:8px;">
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
