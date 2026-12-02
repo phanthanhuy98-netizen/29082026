@@ -60,7 +60,6 @@
     font-family: var(--app-font);
     background-color: var(--bg-dark);
     background-image: var(--bg-gradient);
-    background-attachment: fixed;
     color: var(--text-main);
     padding: 8px;
     min-height: 100vh;
@@ -217,8 +216,6 @@
   
   .card{
     background:var(--card-bg);
-    backdrop-filter:blur(16px);
-    -webkit-backdrop-filter:blur(16px);
     border:1px solid var(--card-border);
     border-radius:14px;
     padding:12px;
@@ -230,7 +227,6 @@
   
   .mobile-item-card {
     background: var(--card-bg);
-    backdrop-filter: blur(12px);
     border: 1px solid var(--card-border);
     border-radius: 12px;
     padding: 12px;
@@ -1439,16 +1435,18 @@ const thresholdDateStr = pastDate.toISOString().slice(0, 10);
   function buildStoreIndex() {
     storeIndexMap.clear();
     stores.forEach(s => {
+      const codeNorm = removeAccents(String(s.code || '')).toLowerCase();
       const textTokens = removeAccents(`${s.code || ''} ${s.name || ''} ${s.address || ''} ${s.phone || ''} ${s.pinnedByName || ''} ${s.pinnedByCode || ''}`);
-      storeIndexMap.set(String(s.id), { store: s, searchableText: textTokens });
+      storeIndexMap.set(String(s.id), { store: s, codeNorm, searchableText: textTokens });
     });
   }
 
   function buildProductIndex() {
     productIndexMap.clear();
     products.forEach(p => {
+      const codeNorm = removeAccents(String(p.code || '')).toLowerCase();
       const textTokens = removeAccents(`${p.code || ''} ${p.name || ''}`);
-      productIndexMap.set(p.id || p.code, { product: p, searchableText: textTokens });
+      productIndexMap.set(p.id || p.code, { product: p, codeNorm, searchableText: textTokens });
     });
   }
   // Lưu cục bộ KPI Orders để chống bão Read khi F5
@@ -1511,38 +1509,48 @@ window.isPromoActiveToday = function(km) {
         return false;
     }
 };
-window.isDvtHiddenForCurrentCompany = function(dvt, productCode, productName) {
-    // Đã xóa ngoại lệ của Admin/Manager ở đây. Tất cả đều bị chặn công bằng.
+let _compBlockCache = null;
+  let _compBlockCacheKey = '';
 
-    let compPrefix = (typeof pinnedCompanyPrefix !== 'undefined' && pinnedCompanyPrefix) 
-      ? pinnedCompanyPrefix.trim().toLowerCase() 
-      : (productCode || '').trim().slice(0, 2).toLowerCase();
+  function getCompanyBlockMap() {
+    const key = `${companyList.length}_${localStorage.getItem('companiesVersion') || 0}`;
+    if (_compBlockCache && _compBlockCacheKey === key) return _compBlockCache;
 
-    let matchedComp = companyList.find(co => (co.maCtu || '').trim().toLowerCase() === compPrefix);
-    
-    if (!matchedComp) return false;
-
-    // 1. Chặn tuyệt đối nếu Công ty trạng thái "Đóng"
-    if (matchedComp.status === 'Đóng') {
-      return true; 
+    const map = new Map();
+    for (let i = 0; i < companyList.length; i++) {
+      const co = companyList[i];
+      const prefix = String(co.maCtu || '').trim().toLowerCase();
+      if (!prefix) continue;
+      const closedDvts = Array.isArray(co.dvtDetails)
+        ? co.dvtDetails
+            .filter(d => d.status === 'Đóng' && d.name)
+            .map(d => removeAccents(String(d.name)).toLowerCase().trim())
+            .filter(Boolean)
+        : [];
+      map.set(prefix, { isClosed: co.status === 'Đóng', closedDvts });
     }
+    _compBlockCache = map;
+    _compBlockCacheKey = key;
+    return map;
+  }
 
-    if (!Array.isArray(matchedComp.dvtDetails) || matchedComp.dvtDetails.length === 0) {
-      return false;
-    }
+  window.isDvtHiddenForCurrentCompany = function(dvt, productCode, productName) {
+    const compPrefix = (typeof pinnedCompanyPrefix !== 'undefined' && pinnedCompanyPrefix)
+      ? pinnedCompanyPrefix.trim().toLowerCase()
+      : String(productCode || '').trim().slice(0, 2).toLowerCase();
 
-    let currentProductDvt = removeAccents(String(dvt || '')).toLowerCase().trim();
+    const rule = getCompanyBlockMap().get(compPrefix);
+    if (!rule) return false;
+    if (rule.isClosed) return true;
+    if (rule.closedDvts.length === 0) return false;
 
-    // 2. Chặn tuyệt đối nếu ĐVT trạng thái "Đóng"
-    for (const detail of matchedComp.dvtDetails) {
-      let detailNameNorm = removeAccents(String(detail.name || '')).toLowerCase().trim();
-      if (detailNameNorm && detail.status === 'Đóng') {
-        if (currentProductDvt === detailNameNorm || currentProductDvt.includes(detailNameNorm)) {
-          return true; 
-        }
+    const currentProductDvt = removeAccents(String(dvt || '')).toLowerCase().trim();
+    for (let i = 0; i < rule.closedDvts.length; i++) {
+      const blocked = rule.closedDvts[i];
+      if (currentProductDvt === blocked || currentProductDvt.includes(blocked)) {
+        return true;
       }
     }
-
     return false;
   };
 
@@ -2756,7 +2764,7 @@ window.selectStoreDirectly = async function(storeId, event) {
 
       let matchKey = true;
       if (customerSearchKeyword !== "") {
-        matchKey = removeAccents(sCode).includes(customerSearchKeyword) || entry.searchableText.includes(customerSearchKeyword);
+        matchKey = entry.codeNorm.includes(customerSearchKeyword) || entry.searchableText.includes(customerSearchKeyword);
       }
 
       if (matchRoute && matchKey) {
@@ -2875,7 +2883,7 @@ window.selectStoreDirectly = async function(storeId, event) {
     clearTimeout(productSearchDebounceTimer);
     productSearchDebounceTimer = setTimeout(() => {
       filterSalesProducts(val);
-    }, 300);
+    }, 120);
   };
 
   window.onPinnedCompanyChanged = function(val) {
@@ -3608,7 +3616,7 @@ window.filterTabProducts = function(val) {
     // THÊM CHỐT CHẶN NÀY ĐỂ ẨN TRONG TAB HÀNG
     if (!isProductAllowedByCompanyDvt(p)) continue;
 
-    const pCode = removeAccents(String(p.code || '')).toLowerCase();
+    const pCode = entry.codeNorm || '';
     
     // Ưu tiên khớp tiền tố đầu tiên của mã vật tư
     if (pCode.startsWith(tabProductSearchKey) || entry.searchableText.includes(tabProductSearchKey)) {
