@@ -1639,15 +1639,25 @@ window.isDvtHiddenForCurrentCompany = function(dvt, productCode, productName) {
       let cachedRoutes = typeof loadRoutesFromLocalCache === 'function' ? await loadRoutesFromLocalCache() : [];
       let cachedStores = typeof loadStoresFromLocalCache === 'function' ? await loadStoresFromLocalCache() : [];
 
-      // 1. CÔNG TY (Chỉ đọc Firestore khi version thay đổi, cache rỗng hoặc Admin ép làm mới)
-      if (forceCloud || localCompsVersion !== serverCompsVersion || !cachedComps || cachedComps.length === 0) {
-        const lastSyncComp = forceCloud ? "2000-01-01T00:00:00.000Z" : (localStorage.getItem("dms_last_sync_comps") || "2000-01-01T00:00:00.000Z");
-        const qComp = query(collection(db, "companies"), where("updatedAt", ">", lastSyncComp));
-        const cSnap = await getDocs(qComp);
+      const needOneTimeResync = !localStorage.getItem("dms_master_resync_v2");
+      const getSafeSyncIso = (key) => {
+        const raw = localStorage.getItem(key) || "2000-01-01T00:00:00.000Z";
+        const ms = Date.parse(raw);
+        return (!isNaN(ms) && ms > 1000000000000) ? new Date(ms - 5 * 60 * 1000).toISOString() : "2000-01-01T00:00:00.000Z";
+      };
 
+      // 1. CÔNG TY
+      if (forceCloud || needOneTimeResync || !cachedComps || cachedComps.length === 0) {
+        const cSnap = await getDocs(collection(db, "companies"));
+        cachedComps = cSnap.docs.map(d => ({ ...d.data(), maCtu: String(d.data().maCtu || d.id) }));
+        if (typeof saveCompaniesToLocalCache === 'function') await saveCompaniesToLocalCache(cachedComps);
+        localStorage.setItem("dms_last_sync_comps", new Date().toISOString());
+      } else if (localCompsVersion !== serverCompsVersion) {
+        const qComp = query(collection(db, "companies"), where("updatedAt", ">", getSafeSyncIso("dms_last_sync_comps")));
+        const cSnap = await getDocs(qComp);
         if (!cSnap.empty) {
-          const updatedComps = cSnap.docs.map(d => d.data());
-          updatedComps.forEach(newC => {
+          cSnap.docs.forEach(d => {
+            const newC = { ...d.data(), maCtu: String(d.data().maCtu || d.id) };
             const idx = cachedComps.findIndex(c => String(c.maCtu) === String(newC.maCtu));
             if (idx > -1) cachedComps[idx] = newC;
             else cachedComps.push(newC);
@@ -1658,32 +1668,38 @@ window.isDvtHiddenForCurrentCompany = function(dvt, productCode, productName) {
       }
 
       // 2. VẬT TƯ / SẢN PHẨM
-      if (forceCloud || localProductsVersion !== serverProductsVersion || !cachedPrds || cachedPrds.length === 0) {
-        const lastSyncProduct = forceCloud ? "2000-01-01T00:00:00.000Z" : (localStorage.getItem("dms_last_sync_products") || "2000-01-01T00:00:00.000Z");
-        const qProd = query(collection(db, "products"), where("updatedAt", ">", lastSyncProduct));
+      if (forceCloud || needOneTimeResync || !cachedPrds || cachedPrds.length === 0) {
+        const pSnap = await getDocs(collection(db, "products"));
+        cachedPrds = pSnap.docs.map(d => ({ ...d.data(), id: d.id, code: String(d.data().code || d.id) }));
+        if (typeof saveProductsToLocalCache === 'function') await saveProductsToLocalCache(cachedPrds);
+        localStorage.setItem("dms_last_sync_products", new Date().toISOString());
+      } else if (localProductsVersion !== serverProductsVersion) {
+        const qProd = query(collection(db, "products"), where("updatedAt", ">", getSafeSyncIso("dms_last_sync_products")));
         const pSnap = await getDocs(qProd);
-
         if (!pSnap.empty) {
-          const updatedProds = pSnap.docs.map(d => d.data());
-          updatedProds.forEach(newP => {
-            const idx = cachedPrds.findIndex(p => String(p.id || p.code) === String(newP.id || newP.code));
-            if (idx > -1) cachedPrds[idx] = newP;
-            else cachedPrds.push(newP);
+          const pMap = new Map(cachedPrds.map(p => [String(p.code || p.id), p]));
+          pSnap.docs.forEach(d => {
+            const newP = { ...d.data(), id: d.id, code: String(d.data().code || d.id) };
+            pMap.set(String(newP.code || newP.id), newP);
           });
+          cachedPrds = Array.from(pMap.values());
           if (typeof saveProductsToLocalCache === 'function') await saveProductsToLocalCache(cachedPrds);
         }
         localStorage.setItem("dms_last_sync_products", new Date().toISOString());
       }
 
       // 3. TUYẾN BÁN HÀNG
-      if (forceCloud || localRoutesVersion !== serverRoutesVersion || !cachedRoutes || cachedRoutes.length === 0) {
-        const lastSyncRoute = forceCloud ? "2000-01-01T00:00:00.000Z" : (localStorage.getItem("dms_last_sync_routes") || "2000-01-01T00:00:00.000Z");
-        const qRoute = query(collection(db, "routes"), where("updatedAt", ">", lastSyncRoute));
+      if (forceCloud || needOneTimeResync || !cachedRoutes || cachedRoutes.length === 0) {
+        const rSnap = await getDocs(collection(db, "routes"));
+        cachedRoutes = rSnap.docs.map(d => ({ ...d.data(), id: String(d.data().id || d.id) }));
+        if (typeof saveRoutesToLocalCache === 'function') await saveRoutesToLocalCache(cachedRoutes);
+        localStorage.setItem("dms_last_sync_routes", new Date().toISOString());
+      } else if (localRoutesVersion !== serverRoutesVersion) {
+        const qRoute = query(collection(db, "routes"), where("updatedAt", ">", getSafeSyncIso("dms_last_sync_routes")));
         const rSnap = await getDocs(qRoute);
-
         if (!rSnap.empty) {
-          const updatedRoutes = rSnap.docs.map(d => d.data());
-          updatedRoutes.forEach(newR => {
+          rSnap.docs.forEach(d => {
+            const newR = { ...d.data(), id: String(d.data().id || d.id) };
             const idx = cachedRoutes.findIndex(r => String(r.id) === String(newR.id));
             if (idx > -1) cachedRoutes[idx] = newR;
             else cachedRoutes.push(newR);
@@ -1694,24 +1710,28 @@ window.isDvtHiddenForCurrentCompany = function(dvt, productCode, productName) {
       }
 
       // 4. KHÁCH HÀNG (STORES)
-      if (forceCloud || localStoresVersion !== serverStoresVersion || !cachedStores || cachedStores.length === 0) {
-        const lastSyncStore = forceCloud ? "2000-01-01T00:00:00.000Z" : (localStorage.getItem("dms_last_sync_stores") || "2000-01-01T00:00:00.000Z");
-        const qStore = query(collection(db, "stores"), where("updatedAt", ">", lastSyncStore));
+      if (forceCloud || needOneTimeResync || !cachedStores || cachedStores.length === 0) {
+        const sSnap = await getDocs(collection(db, "stores"));
+        cachedStores = sSnap.docs.map(d => ({ ...d.data(), id: d.id }));
+        if (typeof saveStoresToLocalCache === 'function') await saveStoresToLocalCache(cachedStores);
+        localStorage.setItem("dms_last_sync_stores", new Date().toISOString());
+      } else if (localStoresVersion !== serverStoresVersion) {
+        const qStore = query(collection(db, "stores"), where("updatedAt", ">", getSafeSyncIso("dms_last_sync_stores")));
         const sSnap = await getDocs(qStore);
-
         if (!sSnap.empty) {
-          const updatedStores = sSnap.docs.map(d => ({ ...d.data(), id: d.id }));
           const storeMap = new Map();
           cachedStores.forEach(s => storeMap.set(String(s.id || s.code), s));
-          updatedStores.forEach(s => storeMap.set(String(s.id || s.code), s));
+          sSnap.docs.forEach(d => {
+            const s = { ...d.data(), id: d.id };
+            storeMap.set(String(s.id || s.code), s);
+          });
           cachedStores = Array.from(storeMap.values());
-
-          if (typeof saveStoresToLocalCache === 'function') {
-            await saveStoresToLocalCache(cachedStores);
-          }
+          if (typeof saveStoresToLocalCache === 'function') await saveStoresToLocalCache(cachedStores);
         }
         localStorage.setItem("dms_last_sync_stores", new Date().toISOString());
       }
+
+      if (needOneTimeResync) localStorage.setItem("dms_master_resync_v2", "1");
 localStorage.setItem("companiesVersion", serverCompsVersion);
 localStorage.setItem("productsVersion", serverProductsVersion);
 localStorage.setItem("routesVersion", serverRoutesVersion);
@@ -1952,7 +1972,7 @@ try {
 
             if (serverProdsReset > localProdsReset) {
                 const pSnap = await getDocs(collection(db, "products"));
-                products = pSnap.docs.map(d => d.data()).filter(p => !p.isDeleted);
+                products = pSnap.docs.map(d => ({ ...d.data(), id: d.id, code: String(d.data().code || d.id) })).filter(p => !p.isDeleted);
                 window.allProducts = products;
                 if (typeof saveProductsToLocalCache === 'function') await saveProductsToLocalCache(products);
                 if (typeof buildProductIndex === 'function') buildProductIndex();
@@ -1960,18 +1980,40 @@ try {
                 localStorage.setItem("productsFullResetVersion", serverProdsReset);
                 localStorage.setItem("productsVersion", serverProdsVersion);
             } else if (serverProdsVersion > localProdsVersion) {
-                const lastSyncP = localStorage.getItem("dms_last_sync_products") || "2000-01-01T00:00:00.000Z";
-                const pSnap = await getDocs(query(collection(db, "products"), where("updatedAt", ">", lastSyncP)));
-                if (!pSnap.empty) {
-                    const pMap = new Map(products.map(p => [String(p.id || p.code), p]));
-                    pSnap.docs.forEach(d => { const item = d.data(); pMap.set(String(item.id || item.code), item); });
-                    products = Array.from(pMap.values()).filter(p => !p.isDeleted);
-                    window.allProducts = products;
-                    if (typeof saveProductsToLocalCache === 'function') await saveProductsToLocalCache(products);
-                    if (typeof buildProductIndex === 'function') buildProductIndex();
+                if (!products || products.length === 0) {
+                    products = typeof loadProductsFromLocalCache === 'function' ? await loadProductsFromLocalCache() : [];
                 }
+
+                if (!products || products.length === 0) {
+                    const pSnap = await getDocs(collection(db, "products"));
+                    products = pSnap.docs.map(d => ({ ...d.data(), id: d.id, code: String(d.data().code || d.id) })).filter(p => !p.isDeleted);
+                } else {
+                    const rawLastP = localStorage.getItem("dms_last_sync_products") || "2000-01-01T00:00:00.000Z";
+                    const lastPMs = Date.parse(rawLastP);
+                    const safeFromP = (!isNaN(lastPMs) && lastPMs > 1000000000000)
+                        ? new Date(lastPMs - 5 * 60 * 1000).toISOString()
+                        : "2000-01-01T00:00:00.000Z";
+                    const pSnap = await getDocs(query(collection(db, "products"), where("updatedAt", ">", safeFromP)));
+                    if (!pSnap.empty) {
+                        const pMap = new Map(products.map(p => [String(p.code || p.id), p]));
+                        pSnap.docs.forEach(d => {
+                            const item = { ...d.data(), id: d.id, code: String(d.data().code || d.id) };
+                            pMap.set(String(item.code || item.id), item);
+                        });
+                        products = Array.from(pMap.values()).filter(p => !p.isDeleted);
+                    }
+                }
+
+                window.allProducts = products;
+                if (typeof saveProductsToLocalCache === 'function') await saveProductsToLocalCache(products);
+                if (typeof buildProductIndex === 'function') buildProductIndex();
                 localStorage.setItem("dms_last_sync_products", new Date().toISOString());
                 localStorage.setItem("productsVersion", serverProdsVersion);
+            }
+
+            if (currentTab === 'productsAdmin') {
+                const h2 = document.querySelector('#tabPane_productsAdmin h2');
+                if (h2) h2.innerHTML = `<i class="fa-solid fa-boxes-stacked" style="color:var(--primary);"></i> Danh Mục Vật Tư (${products.length})`;
             }
 
             // --- D. XỬ LÝ NHẢY SỐ TUYẾN (REAL-TIME) ---
@@ -5040,7 +5082,7 @@ window.importProductsExcel = function(event) {
         const r = jsonRows[i];
         if (!r || r.length === 0) continue;
 
-        const code = cCode > -1 && r[cCode] ? String(r[cCode]).trim() : '';
+        const code = cCode > -1 && r[cCode] ? String(r[cCode]).trim().toUpperCase() : '';
         if (!code || code.toLowerCase() === 'undefined') continue;
 
         const name = cName > -1 && r[cName] ? String(r[cName]).trim() : '';
@@ -5083,7 +5125,7 @@ window.importProductsExcel = function(event) {
 
       // THUẬT TOÁN CỘNG DỒN & CẬP NHẬT (GIỐNG TAB KHÁCH HÀNG)
       rawProducts.forEach(newProd => {
-        const idx = products.findIndex(p => String(p.code) === String(newProd.code) || String(p.id) === String(newProd.id));
+        const idx = products.findIndex(p => String(p.code || '').trim().toUpperCase() === String(newProd.code).toUpperCase());
         if (idx > -1) {
           products[idx] = { ...products[idx], ...newProd };
         } else {
@@ -5254,7 +5296,8 @@ await setDoc(doc(db, "systemMeta", "version"), { storesVersion: newStoresVersion
         const data = new Uint8Array(e.target.result);
         const workbook = XLSX.read(data, { type: 'array' });
         const jsonRows = XLSX.utils.sheet_to_json(workbook.Sheets[workbook.SheetNames[0]], { header: 1 });
-        // ================= CHỐT CHẶN BẢO MẬT ĐƠN VỊ =================
+
+        // CHỐT CHẶN BẢO MẬT ĐƠN VỊ (DonVi = BH_)
         let headerRow = jsonRows[0] || [];
         let donViColIndex = -1;
         for (let j = 0; j < headerRow.length; j++) {
@@ -5262,12 +5305,9 @@ await setDoc(doc(db, "systemMeta", "version"), { storesVersion: newStoresVersion
                 donViColIndex = j; break;
             }
         }
-        
         if (donViColIndex === -1) {
             return alert("⛔ LỖI BẢO MẬT: File Excel không có cột 'DonVi'. Hệ thống từ chối tải file!");
         }
-
-        // Kiểm tra từng dòng xem có đúng chữ BH_ không (Bỏ qua dòng tiêu đề)
         for (let i = 1; i < jsonRows.length; i++) {
             if (!jsonRows[i] || jsonRows[i].length === 0) continue;
             let val = String(jsonRows[i][donViColIndex] || '').trim();
@@ -5275,43 +5315,61 @@ await setDoc(doc(db, "systemMeta", "version"), { storesVersion: newStoresVersion
                 return alert(`⛔ LỖI BẢO MẬT: Dòng số ${i+1} có Đơn vị là "${val}" (Bắt buộc phải là "BH_"). Hệ thống từ chối tải file!`);
             }
         }
-        // ================= KẾT THÚC CHỐT CHẶN =================
-        
+
+        const nowIso = new Date().toISOString();
         let uniqueMap = new Map();
-        for (let i = 0; i < jsonRows.length; i++) {
+        for (let i = 1; i < jsonRows.length; i++) {
           const r = jsonRows[i];
+          if (!r || r.length === 0) continue;
           let nhomVal = r[0] !== undefined && r[0] !== '' ? String(r[0]).trim() : '';
           const noiDung = r[1] ? String(r[1]).trim() : '';
           const ghiChu = r[2] ? String(r[2]).trim() : '';
           if (nhomVal && nhomVal !== 'Nhóm đối tượng') {
             let intVal = parseInt(nhomVal, 10);
             if (!isNaN(intVal) && intVal >= 10) {
-              uniqueMap.set(String(intVal), { id: `route_${intVal}_${i}`, nhomDoiTuong: String(intVal), noiDung, ghiChu, updatedAt: new Date().toISOString() });
+              const nhomStr = String(intVal);
+              // Tái sử dụng đúng ID cũ nếu tuyến này đã tồn tại -> chống sinh trùng trên Firebase
+              const existingRoute = routeGroupsList.find(rt => String(rt.nhomDoiTuong || '').trim() === nhomStr);
+              const docId = existingRoute ? String(existingRoute.id) : `route_${nhomStr}`;
+              uniqueMap.set(nhomStr, { id: docId, nhomDoiTuong: nhomStr, noiDung, ghiChu, isDeleted: false, updatedAt: nowIso });
             }
           }
         }
 
         let newList = Array.from(uniqueMap.values());
         if (newList.length > 0) {
-          const batch = writeBatch(db);
-          newList.forEach(r => {
-            const docRef = doc(db, "routes", String(r.id));
-            batch.set(docRef, r);
-          });
-          await batch.commit();
+          const chunkSize = 400;
+          for (let i = 0; i < newList.length; i += chunkSize) {
+            const batch = writeBatch(db);
+            newList.slice(i, i + chunkSize).forEach(r => {
+              batch.set(doc(db, "routes", String(r.id)), r, { merge: true });
+            });
+            await batch.commit();
+          }
 
           const newRouteVer = Date.now();
           localStorage.setItem("routesVersion", newRouteVer);
           await setDoc(doc(db, "systemMeta", "version"), { routesVersion: newRouteVer }, { merge: true });
 
-          routeGroupsList = newList;
-          await saveRoutesToLocalCache(newList);
+          // CỘNG DỒN VÀO DANH SÁCH CŨ (trùng thì cập nhật, mới thì thêm)
+          newList.forEach(newR => {
+            const idx = routeGroupsList.findIndex(r => String(r.nhomDoiTuong || '').trim() === newR.nhomDoiTuong);
+            if (idx > -1) routeGroupsList[idx] = { ...routeGroupsList[idx], ...newR };
+            else routeGroupsList.push(newR);
+          });
+          window.allRoutes = routeGroupsList;
+
+          await saveRoutesToLocalCache(routeGroupsList);
           renderUI();
-          alert("✅ Đã đẩy danh sách tuyến lên Firebase Firestore thành công!");
+          alert(`✅ Đã thêm/cập nhật ${newList.length} tuyến! Tổng số tuyến hiện tại: ${routeGroupsList.length}`);
         } else {
           alert("Không tìm thấy dữ liệu hợp lệ!");
         }
-      } catch (err) {}
+      } catch (err) {
+        alert("Lỗi đọc file: " + err.message);
+      } finally {
+        event.target.value = '';
+      }
     };
     reader.readAsArrayBuffer(file);
   };
