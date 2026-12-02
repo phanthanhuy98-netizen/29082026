@@ -287,7 +287,6 @@
     left: 0;
     width: 100%;
     background: var(--panel-bg);
-    backdrop-filter: blur(20px);
     border-top: 1px solid var(--card-border);
     padding: 10px 16px;
     display: flex;
@@ -3283,34 +3282,35 @@ window.filterSalesProducts = function(val) {
    if (activeVisitedStore) {
        const storeIdStr = String(activeVisitedStore.id);
        const storeCodeStr = String(activeVisitedStore.code || '').trim();
+       const histCacheKey = `${storeIdStr}_${orders.length}`;
 
-       // Lọc ra các đơn hàng của riêng khách này
-       let custOrders = orders.filter(o => {
-           if (o.status === 'Đã hủy') return false;
-           const matchId = String(o.storeId || '') === storeIdStr;
-           let inferredCode = o.maDTPNNo || '';
-           if (!inferredCode && o.maKH && o.maKH.includes(' - ')) inferredCode = o.maKH.split(' - ')[0].trim();
-           const matchCode = storeCodeStr !== '' && inferredCode === storeCodeStr;
-           return matchId || matchCode;
-       });
+       if (window._activeStoreHistCache && window._activeStoreHistCache.key === histCacheKey) {
+           historyMap = window._activeStoreHistCache.map;
+       } else {
+           orders.forEach(o => {
+               if (o.status === 'Đã hủy' || !Array.isArray(o.items)) return;
+               const matchId = String(o.storeId || '') === storeIdStr;
+               let inferredCode = o.maDTPNNo || '';
+               if (!inferredCode && o.maKH && o.maKH.includes(' - ')) inferredCode = o.maKH.split(' - ')[0].trim();
+               const matchCode = storeCodeStr !== '' && inferredCode === storeCodeStr;
+               if (!matchId && !matchCode) return;
 
-       // Cộng dồn số lượng và đếm số lần mua cho từng mã SP
-       custOrders.forEach(o => {
-           if (Array.isArray(o.items)) {
                o.items.forEach(item => {
                    let qty = Number(item.qty || 0);
                    if (qty > 0) {
                        let code = String(item.code || item.id).trim().toUpperCase();
-                       if (!historyMap.has(code)) {
-                           historyMap.set(code, { totalQty: 0, count: 0 });
-                       }
                        let data = historyMap.get(code);
+                       if (!data) {
+                           data = { totalQty: 0, count: 0 };
+                           historyMap.set(code, data);
+                       }
                        data.totalQty += qty;
                        data.count += 1;
                    }
                });
-           }
-       });
+           });
+           window._activeStoreHistCache = { key: histCacheKey, map: historyMap };
+       }
    }
 
    // BƯỚC 2: TÌM KIẾM SẢN PHẨM
@@ -3531,9 +3531,7 @@ window.filterSalesProducts = function(val) {
 
  let matchKey = true;
     if (tabCustomerSearchKey !== "") {
-      const codeNorm = removeAccents(String(s.code || ''));
-      // Quét qua cả Mã KH (codeNorm) và Chuỗi tổng hợp (searchableText chứa Tên KH, Địa chỉ, SĐT, Tên/Mã NV ghim)
-      matchKey = codeNorm.includes(tabCustomerSearchKey) || entry.searchableText.includes(tabCustomerSearchKey);
+     matchKey = (entry.codeNorm || '').includes(tabCustomerSearchKey) || entry.searchableText.includes(tabCustomerSearchKey);
     }
 
     if (matchPinned && matchKey) {
@@ -3649,21 +3647,13 @@ window.filterTabProducts = function(val) {
     const pCode = entry.codeNorm || '';
     
     // Ưu tiên khớp tiền tố đầu tiên của mã vật tư
-    if (pCode.startsWith(tabProductSearchKey) || entry.searchableText.includes(tabProductSearchKey)) {
-      matched.push(p);
+  if (pCode.startsWith(tabProductSearchKey) || entry.searchableText.includes(tabProductSearchKey)) {
+      matched.push({ p, starts: pCode.startsWith(tabProductSearchKey) ? 0 : 1 });
     }
   }
 
-  // Sắp xếp ưu tiên tuyệt đối mã bắt đầu bằng từ khóa lên trên đầu
-  matched.sort((a, b) => {
-    const aCode = removeAccents(String(a.code || '')).toLowerCase();
-    const bCode = removeAccents(String(b.code || '')).toLowerCase();
-    const aStartsWith = aCode.startsWith(tabProductSearchKey) ? 0 : 1;
-    const bStartsWith = bCode.startsWith(tabProductSearchKey) ? 0 : 1;
-    return aStartsWith - bStartsWith;
-  });
-
-  matched = matched.slice(0, 20);
+  matched.sort((a, b) => a.starts - b.starts);
+  matched = matched.slice(0, 20).map(item => item.p);
 
   container.innerHTML = matched.length > 0 ? matched.map(p => {
     let compPrefix = (p.code || '').trim().slice(0, 2).toLowerCase();
