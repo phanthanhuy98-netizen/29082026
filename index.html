@@ -1435,42 +1435,38 @@ const thresholdDateStr = pastDate.toISOString().slice(0, 10);
   function buildStoreIndex() {
     storeIndexMap.clear();
     stores.forEach(s => {
-      const codeNorm = removeAccents(String(s.code || '')).toLowerCase();
-      const textTokens = removeAccents(`${s.code || ''} ${s.name || ''} ${s.address || ''} ${s.phone || ''} ${s.pinnedByName || ''} ${s.pinnedByCode || ''}`);
-      storeIndexMap.set(String(s.id), { store: s, codeNorm, searchableText: textTokens });
+      const codeNorm = removeAccents(String(s.code || '')).trim().toLowerCase();
+      const codeTail = codeNorm.replace(/^\d+[^a-z0-9]*/, '');
+      const codeTokens = codeNorm.split(/[^a-z0-9]+/).filter(Boolean);
+      const nameNorm = removeAccents(String(s.name || '')).trim().toLowerCase();
+      const nameWords = nameNorm.split(/[^a-z0-9]+/).filter(Boolean);
+      const extraNorm = removeAccents(`${s.address || ''} ${s.phone || ''}`).toLowerCase();
+      const pinnerNorm = removeAccents(`${s.pinnedByName || ''} ${s.pinnedByCode || ''}`).toLowerCase();
+      const searchableText = `${codeNorm} ${nameNorm} ${extraNorm} ${pinnerNorm}`;
+      storeIndexMap.set(String(s.id), {
+        store: s,
+        codeNorm,
+        codeTail,
+        codeTokens,
+        nameNorm,
+        nameWords,
+        extraNorm,
+        pinnerNorm,
+        searchableText
+      });
     });
   }
 
-  function buildProductIndex() {
-    productIndexMap.clear();
-    products.forEach(p => {
-      const codeNorm = removeAccents(String(p.code || '')).toLowerCase();
-      const textTokens = removeAccents(`${p.code || ''} ${p.name || ''}`);
-      productIndexMap.set(p.id || p.code, { product: p, codeNorm, searchableText: textTokens });
-    });
-  }
-  // Lưu cục bộ KPI Orders để chống bão Read khi F5
-  async function saveKpiOrdersToLocal(month, data) {
-    if (!idbDb) await initIndexedDB();
-    return new Promise((resolve) => {
-      try {
-        const tx = idbDb.transaction(["metaInfo"], "readwrite");
-        tx.objectStore("metaInfo").put({ key: 'kpi_orders_' + month, value: data });
-        tx.oncomplete = resolve;
-      } catch(e) { resolve(); }
-    });
-  }
-
-  async function loadKpiOrdersFromLocal(month) {
-    if (!idbDb) await initIndexedDB();
-    return new Promise((resolve) => {
-      try {
-        const tx = idbDb.transaction(["metaInfo"], "readonly");
-        const req = tx.objectStore("metaInfo").get('kpi_orders_' + month);
-        req.onsuccess = () => resolve(req.result ? req.result.value : null);
-        req.onerror = () => resolve(null);
-      } catch(e) { resolve(null); }
-    });
+  function getStoreSearchScore(entry, q) {
+    if (!q) return 0;
+    if (entry.codeNorm === q || entry.codeTail === q || entry.codeTokens.includes(q)) return 1;
+    if (entry.codeNorm.startsWith(q) || entry.codeTail.startsWith(q) || entry.codeTokens.some(t => t.startsWith(q))) return 2;
+    if (entry.nameNorm === q || entry.nameNorm.startsWith(q) || entry.nameWords.includes(q) || (' ' + entry.nameNorm + ' ').includes(' ' + q + ' ')) return 3;
+    if (entry.codeNorm.includes(q)) return 4;
+    if (entry.nameWords.some(w => w.startsWith(q)) || (' ' + entry.nameNorm).includes(' ' + q)) return 5;
+    if (entry.nameNorm.includes(q)) return 6;
+    if (entry.extraNorm.includes(q)) return 7;
+    return 8;
   }
 // HÀM KIỂM TRA CTKM CÒN HẠN TRONG NGÀY HÔM NAY HAY KHÔNG (Bản vá chống lỗi định dạng)
 window.isPromoActiveToday = function(km) {
@@ -2772,7 +2768,8 @@ window.selectStoreDirectly = async function(storeId, event) {
         if (currentSalesGPS && s.lat && Number(s.lat) !== 0 && s.lng && Number(s.lng) !== 0) {
           dist = calculateDistanceMeters(currentSalesGPS.lat, currentSalesGPS.lng, s.lat, s.lng);
         }
-        matched.push({ store: s, distance: dist });
+        const score = customerSearchKeyword !== "" ? getStoreSearchScore(entry, customerSearchKeyword) : 0;
+      matched.push({ store: s, distance: dist, score });
       }
     }
 
@@ -2794,9 +2791,10 @@ window.selectStoreDirectly = async function(storeId, event) {
     }
 
     matched.sort((a, b) => {
-      if (a.distance !== b.distance) return a.distance - b.distance;
-      return String(a.store.code || '').localeCompare(String(b.store.code || ''), 'vi');
-    });
+    if (a.score !== b.score) return a.score - b.score;
+    if (a.distance !== b.distance) return a.distance - b.distance;
+    return String(a.store.code || '').localeCompare(String(b.store.code || ''), 'vi');
+  });
 
     const slicedMatched = matched.slice(0, window._salesCustomerDisplayLimit);
 
@@ -3505,18 +3503,16 @@ window.filterSalesProducts = function(val) {
     }
 
     if (matchPinned && matchKey) {
-      matched.push({ ...s, lat: latVal, lng: lngVal });
+      const score = tabCustomerSearchKey !== "" ? getStoreSearchScore(entry, tabCustomerSearchKey) : 0;
+    matched.push({ ...s, lat: latVal, lng: lngVal, _score: score });
       // Đã bỏ dòng break ở 50 để lấy được toàn bộ danh sách tìm kiếm
     }
   }
 
   // Sắp xếp ưu tiên các mã khớp từ ký tự đầu tiên lên trước
-  matched.sort((a, b) => {
-    const aCode = removeAccents(String(a.code || ''));
-    const bCode = removeAccents(String(b.code || ''));
-    const aStartsWith = aCode.startsWith(tabCustomerSearchKey) ? 0 : 1;
-    const bStartsWith = bCode.startsWith(tabCustomerSearchKey) ? 0 : 1;
-    return aStartsWith - bStartsWith;
+matched.sort((a, b) => {
+    if (a._score !== b._score) return a._score - b._score;
+    return String(a.code || '').localeCompare(String(b.code || ''), 'vi');
   });
 
   // CHỈ LẤY ĐÚNG SỐ LƯỢNG LIMIT HIỆN TẠI (20, 40, 60...)
