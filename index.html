@@ -1468,13 +1468,67 @@ const thresholdDateStr = pastDate.toISOString().slice(0, 10);
     return 8;
   }
 function buildProductIndex() {
-    productIndexMap.clear();
-    products.forEach(p => {
-      const codeNorm = removeAccents(String(p.code || '')).toLowerCase();
-      const textTokens = removeAccents(`${p.code || ''} ${p.name || ''}`);
-      productIndexMap.set(p.id || p.code, { product: p, codeNorm, searchableText: textTokens });
+  productIndexMap.clear();
+  products.forEach(p => {
+    const codeNorm = removeAccents(String(p.code || '')).trim().toLowerCase();
+    const codeCompact = codeNorm.replace(/[^a-z0-9]/g, '');
+    const codeTokens = codeNorm.split(/[^a-z0-9]+/).filter(Boolean);
+    const nameNorm = removeAccents(String(p.name || '')).trim().toLowerCase();
+    const nameWords = nameNorm.split(/[^a-z0-9]+/).filter(Boolean);
+    const initials = nameWords.map(w => w[0]).join('');
+    const dvtNorm = removeAccents(String(p.dvt || '')).trim().toLowerCase();
+    const searchableText = `${codeNorm} ${nameNorm} ${dvtNorm}`;
+    const compactText = `${codeCompact} ${nameNorm.replace(/[^a-z0-9]/g, '')}`;
+
+    productIndexMap.set(p.id || p.code, {
+      product: p,
+      codeNorm,
+      codeCompact,
+      codeTokens,
+      nameNorm,
+      nameWords,
+      initials,
+      searchableText,
+      compactText
     });
+  });
+}
+
+function getProductSearchScore(entry, rawKeyword) {
+  const q = removeAccents(String(rawKeyword || '')).trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!q) return 0;
+
+  const qCompact = q.replace(/[^a-z0-9]/g, '');
+  const tokens = q.split(' ').filter(Boolean);
+
+  let usedInitialsOnly = false;
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    const tCompact = t.replace(/[^a-z0-9]/g, '');
+    const hitNormal = entry.searchableText.includes(t) || (tCompact.length >= 2 && entry.compactText.includes(tCompact));
+    if (hitNormal) continue;
+
+    if (/^[a-z]{2,}$/.test(t) && entry.initials.includes(t)) {
+      usedInitialsOnly = true;
+      continue;
+    }
+    return -1;
   }
+
+  if (entry.codeNorm === q || (qCompact && entry.codeCompact === qCompact)) return 1;
+  if (entry.codeNorm.startsWith(q) || (qCompact && entry.codeCompact.startsWith(qCompact))) return 2;
+  if (entry.codeTokens.includes(q) || entry.codeNorm.includes(q)) return 3;
+  if (entry.nameNorm.startsWith(q)) return 4;
+  if (entry.nameNorm.includes(q)) return 5;
+  if (!usedInitialsOnly) {
+    const allStartWord = tokens.every(t =>
+      entry.codeTokens.some(cw => cw.startsWith(t)) ||
+      entry.nameWords.some(nw => nw.startsWith(t))
+    );
+    return allStartWord ? 6 : 7;
+  }
+  return 8;
+}
 
   // Lưu cục bộ KPI Orders để chống bão Read khi F5
   async function saveKpiOrdersToLocal(month, data) {
@@ -3313,57 +3367,50 @@ window.filterSalesProducts = function(val) {
        }
    }
 
-   // BƯỚC 2: TÌM KIẾM SẢN PHẨM
-   let matched = [];
+  // BƯỚC 2: TÌM KIẾM & CHẤM ĐIỂM THÔNG MINH
+   let scoredMatched = [];
 
    for (const [id, entry] of productIndexMap.entries()) {
      const p = entry.product;
      const keyId = p.id || p.code;
      const c = currentCart[keyId];
      const hasQty = c && c.qty > 0;
-     const pCode = (p.code || '').trim().toLowerCase();
+     const pCode = entry.codeNorm || '';
 
-     let matchPinnedCompany = true;
-     if (pinnedCompanyPrefix) {
-       matchPinnedCompany = pCode.startsWith(pinnedCompanyPrefix);
-     }
-     if (!matchPinnedCompany) continue;
+     if (pinnedCompanyPrefix && !pCode.startsWith(pinnedCompanyPrefix)) continue;
 
-     let matchCompanySelect = true;
      if (selectedCompanyCode) {
-       matchCompanySelect = pCode.startsWith(selectedCompanyCode.toLowerCase()) || (p.companyCode && p.companyCode.toLowerCase() === selectedCompanyCode.toLowerCase());
+       const selLow = selectedCompanyCode.toLowerCase();
+       const matchComp = pCode.startsWith(selLow) || (p.companyCode && p.companyCode.toLowerCase() === selLow);
+       if (!matchComp) continue;
      }
-     if (!matchCompanySelect) continue;
 
-     let matchCompanyDvtConfig = isProductAllowedByCompanyDvt(p);
-     if (!matchCompanyDvtConfig) continue;
+     if (!isProductAllowedByCompanyDvt(p)) continue;
 
-     const matchKey = productSearchKeyword === "" || entry.searchableText.includes(productSearchKeyword);
-
-     if (productSearchKeyword !== "" && matchKey) {
-       matched.push(p);
-     } else if (hasQty && productSearchKeyword === "") {
-       matched.push(p);
-     } else if (pinnedCompanyPrefix && productSearchKeyword === "") {
-       matched.push(p);
+     if (productSearchKeyword !== "") {
+       const score = getProductSearchScore(entry, productSearchKeyword);
+       if (score === -1) continue;
+       const histCount = historyMap.get(String(p.code || '').trim().toUpperCase())?.count || 0;
+       scoredMatched.push({ p, score, histCount, hasQty: hasQty ? 1 : 0 });
+     } else if (hasQty || pinnedCompanyPrefix) {
+       const histCount = historyMap.get(String(p.code || '').trim().toUpperCase())?.count || 0;
+       scoredMatched.push({ p, score: 0, histCount, hasQty: hasQty ? 1 : 0 });
      }
    }
 
-   // Sắp xếp đưa các SP đang có trong giỏ lên đầu
-   matched.sort((a, b) => {
-     const aKey = a.id || a.code;
-     const bKey = b.id || b.code;
-     
-     const aHasQty = (currentCart[aKey] && currentCart[aKey].qty > 0) ? 1 : 0;
-     const bHasQty = (currentCart[bKey] && currentCart[bKey].qty > 0) ? 1 : 0;
-     
-     if (aHasQty !== bHasQty) {
-       return bHasQty - aHasQty;
+   scoredMatched.sort((a, b) => {
+     if (productSearchKeyword === "") {
+       if (a.hasQty !== b.hasQty) return b.hasQty - a.hasQty;
+       if (a.histCount !== b.histCount) return b.histCount - a.histCount;
+       return String(a.p.code || '').localeCompare(String(b.p.code || ''), 'vi');
      }
-     return 0;
+     if (a.score !== b.score) return a.score - b.score;
+     if (a.histCount !== b.histCount) return b.histCount - a.histCount;
+     if (a.hasQty !== b.hasQty) return b.hasQty - a.hasQty;
+     return String(a.p.code || '').localeCompare(String(b.p.code || ''), 'vi');
    });
 
-   matched = matched.slice(0, 30);
+   const matched = scoredMatched.slice(0, 30).map(item => item.p);
 
    // BƯỚC 3: VẼ GIAO DIỆN SẢN PHẨM
    container.innerHTML = matched.length > 0 ? matched.map(p => {
@@ -3624,6 +3671,12 @@ matched.sort((a, b) => {
   if (hintEl) hintEl.innerText = matched.length > 0 ? `Đang hiển thị ${visibleMatched.length}/${matched.length} khách hàng.` : "Không tìm thấy khách hàng phù hợp.";
 };
 
+window._tabProdDebounce = null;
+window.debounceFilterTabProducts = function(val) {
+  clearTimeout(window._tabProdDebounce);
+  window._tabProdDebounce = setTimeout(() => filterTabProducts(val), 100);
+};
+
 window.filterTabProducts = function(val) {
   const rawVal = val.trim();
   tabProductSearchKey = removeAccents(rawVal);
@@ -3637,23 +3690,24 @@ window.filterTabProducts = function(val) {
     return;
   }
 
- let matched = [];
+  let scored = [];
   for (const [id, entry] of productIndexMap.entries()) {
     const p = entry.product;
-    
-    // THÊM CHỐT CHẶN NÀY ĐỂ ẨN TRONG TAB HÀNG
     if (!isProductAllowedByCompanyDvt(p)) continue;
 
-    const pCode = entry.codeNorm || '';
-    
-    // Ưu tiên khớp tiền tố đầu tiên của mã vật tư
-  if (pCode.startsWith(tabProductSearchKey) || entry.searchableText.includes(tabProductSearchKey)) {
-      matched.push({ p, starts: pCode.startsWith(tabProductSearchKey) ? 0 : 1 });
+    const score = getProductSearchScore(entry, rawVal);
+    if (score !== -1) {
+      scored.push({ p, score });
     }
   }
 
-  matched.sort((a, b) => a.starts - b.starts);
-  matched = matched.slice(0, 20).map(item => item.p);
+  scored.sort((a, b) => {
+    if (a.score !== b.score) return a.score - b.score;
+    return String(a.p.code || '').localeCompare(String(b.p.code || ''), 'vi');
+  });
+
+  const totalFound = scored.length;
+  const matched = scored.slice(0, 30).map(item => item.p);
 
   container.innerHTML = matched.length > 0 ? matched.map(p => {
     let compPrefix = (p.code || '').trim().slice(0, 2).toLowerCase();
@@ -3672,23 +3726,22 @@ window.filterTabProducts = function(val) {
     }
     let activeDvtStr = activeDvtList.join(', ');
 
-  return `
-          <div class="mobile-item-card" style="display:flex; flex-direction:column; gap:8px;">
-            <div style="display:flex; justify-content:space-between; align-items:center;">
-              <span style="background:var(--prod-code-bg); color:var(--prod-code-color); padding:3px 10px; border-radius:6px; font-size:var(--font-size-sub-meta); font-weight:800;">${p.code}</span>
-              <span class="badge" style="background:var(--prod-qc-bg); color:var(--prod-qc-color); border:1px solid var(--card-border); font-size:var(--font-size-sub-meta);">${activeDvtStr}_Q/C: ${p.tyLeQuyDoi || 50}</span>
-            </div>
-            <div style="font-size: var(--font-size-product-name); font-weight: 800; color: var(--text-main); line-height: 1.35; word-break: break-word;" title="${p.name}">${p.name}</div>
-            <div style="display:flex; justify-content:space-between; font-size:var(--font-size-sub-meta); color:var(--text-muted);">
-              <span>Quy cách: <b>${p.tyLeQuyDoi || 50}</b></span>
-              <!-- GIÁ Ở ĐÂY ĐÃ CHIA 1000 BỎ SỐ 0 -->
-              <span style="color:var(--rose); font-weight:800;">Giá: ${(Number(p.price || 0) / 1000).toLocaleString('en-US')}</span>
-            </div>
-          </div>
-        `;
+    return `
+      <div class="mobile-item-card" style="display:flex; flex-direction:column; gap:8px;">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <span style="background:var(--prod-code-bg); color:var(--prod-code-color); padding:3px 10px; border-radius:6px; font-size:var(--font-size-sub-meta); font-weight:800;">${p.code}</span>
+          <span class="badge" style="background:var(--prod-qc-bg); color:var(--prod-qc-color); border:1px solid var(--card-border); font-size:var(--font-size-sub-meta);">${activeDvtStr}_Q/C: ${p.tyLeQuyDoi || 50}</span>
+        </div>
+        <div style="font-size: var(--font-size-product-name); font-weight: 800; color: var(--text-main); line-height: 1.35; word-break: break-word;" title="${p.name}">${p.name}</div>
+        <div style="display:flex; justify-content:space-between; font-size:var(--font-size-sub-meta); color:var(--text-muted);">
+          <span>Quy cách: <b>${p.tyLeQuyDoi || 50}</b></span>
+          <span style="color:var(--rose); font-weight:800;">Giá: ${(Number(p.price || 0) / 1000).toLocaleString('en-US')}</span>
+        </div>
+      </div>
+    `;
   }).join('') : `<div style="text-align:center; padding:16px; color:var(--text-muted); background:var(--card-bg); border-radius:10px;">Không tìm thấy vật tư phù hợp.</div>`;
 
-  if (hintEl) hintEl.innerText = matched.length > 0 ? `Hiển thị tối đa ${matched.length} kết quả phù hợp nhất.` : "Không tìm thấy vật tư phù hợp.";
+  if (hintEl) hintEl.innerText = totalFound > 0 ? `Hiển thị ${matched.length}/${totalFound} vật tư khớp nhất.` : "Không tìm thấy vật tư phù hợp.";
 };
  window.renderSoGocCardsList = function() {
   const container = document.getElementById('soGocCardsContainer');
@@ -6760,7 +6813,7 @@ ${activeVisitedStore ? `
         </div>
 
         <div class="card" style="margin-bottom:10px; padding:10px;">
-          <input type="text" placeholder="🔍 Gõ nhanh mã hoặc tên vật tư để tìm kiếm..." oninput="filterTabProducts(this.value)" value="" autocomplete="off" autocapitalize="none" style="margin:0; padding:13px 15px; font-size: var(--font-size-search-input);">
+          <input type="text" placeholder="🔍 Gõ nhanh mã hoặc tên vật tư để tìm kiếm..." oninput="debounceFilterTabProducts(this.value)" value="" autocomplete="off" autocapitalize="none" style="margin:0; padding:13px 15px; font-size: var(--font-size-search-input);">
         </div>
 
         <div id="productCardsContainer" style="display:flex; flex-direction:column; gap:8px;">
