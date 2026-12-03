@@ -1494,21 +1494,33 @@ function buildProductIndex() {
   });
 }
 
-function getProductSearchScore(entry, rawKeyword) {
+function parseProductSearchQuery(rawKeyword) {
   const q = removeAccents(String(rawKeyword || '')).trim().toLowerCase().replace(/\s+/g, ' ');
-  if (!q) return 0;
-
+  if (!q) return null;
   const qCompact = q.replace(/[^a-z0-9]/g, '');
-  const tokens = q.split(' ').filter(Boolean);
+  const tokens = q.split(' ').filter(Boolean).map(t => ({
+    raw: t,
+    compact: t.replace(/[^a-z0-9]/g, ''),
+    isLetters: /^[a-z]{2,}$/.test(t)
+  }));
+  return { q, qCompact, tokens };
+}
 
+function getProductSearchScore(entry, queryOrParsed) {
+  const parsed = (queryOrParsed && typeof queryOrParsed === 'object')
+    ? queryOrParsed
+    : parseProductSearchQuery(queryOrParsed);
+  if (!parsed) return 0;
+
+  const { q, qCompact, tokens } = parsed;
   let usedInitialsOnly = false;
+
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i];
-    const tCompact = t.replace(/[^a-z0-9]/g, '');
-    const hitNormal = entry.searchableText.includes(t) || (tCompact.length >= 2 && entry.compactText.includes(tCompact));
+    const hitNormal = entry.searchableText.includes(t.raw) || (t.compact.length >= 2 && entry.compactText.includes(t.compact));
     if (hitNormal) continue;
 
-    if (/^[a-z]{2,}$/.test(t) && entry.initials.includes(t)) {
+    if (t.isLetters && entry.initials.includes(t.raw)) {
       usedInitialsOnly = true;
       continue;
     }
@@ -1522,8 +1534,8 @@ function getProductSearchScore(entry, rawKeyword) {
   if (entry.nameNorm.includes(q)) return 5;
   if (!usedInitialsOnly) {
     const allStartWord = tokens.every(t =>
-      entry.codeTokens.some(cw => cw.startsWith(t)) ||
-      entry.nameWords.some(nw => nw.startsWith(t))
+      entry.codeTokens.some(cw => cw.startsWith(t.raw)) ||
+      entry.nameWords.some(nw => nw.startsWith(t.raw))
     );
     return allStartWord ? 6 : 7;
   }
@@ -1589,6 +1601,20 @@ window.isPromoActiveToday = function(km) {
         return false;
     }
 };
+  let _activePromosTodayCache = { key: '', list: [] };
+function getActivePromosTodayCached() {
+  const list = window.promotionsList || [];
+  const { todayStr } = window.getVnTodayAndMonth();
+  const ver = localStorage.getItem('localCtkmVersion') || '0';
+  const key = `${todayStr}_${ver}_${list.length}`;
+  if (_activePromosTodayCache.key === key) return _activePromosTodayCache.list;
+
+  const active = list
+    .filter(km => window.isPromoActiveToday(km))
+    .map(km => ({ ...km, _hangHoaUpper: String(km.hangHoa || '').toUpperCase() }));
+  _activePromosTodayCache = { key, list: active };
+  return active;
+}
 let _compBlockCache = null;
   let _compBlockCacheKey = '';
 
@@ -3184,6 +3210,7 @@ window.filterModalProductList = function(keyword) {
   const isNumericPrefix = /^\d+$/.test(rawVal) && rawVal.length <= 2;
 
   let matched = [];
+  const parsedProdQuery = parseProductSearchQuery(productSearchKeyword);
   for (const [id, entry] of productIndexMap.entries()) {
     const p = entry.product;
     const pCode = (p.code || '').trim().toLowerCase();
@@ -3388,7 +3415,7 @@ window.filterSalesProducts = function(val) {
      if (!isProductAllowedByCompanyDvt(p)) continue;
 
      if (productSearchKeyword !== "") {
-       const score = getProductSearchScore(entry, productSearchKeyword);
+       const score = getProductSearchScore(entry, parsedProdQuery);
        if (score === -1) continue;
        const histCount = historyMap.get(String(p.code || '').trim().toUpperCase())?.count || 0;
        scoredMatched.push({ p, score, histCount, hasQty: hasQty ? 1 : 0 });
@@ -3413,6 +3440,7 @@ window.filterSalesProducts = function(val) {
    const matched = scoredMatched.slice(0, 30).map(item => item.p);
 
    // BƯỚC 3: VẼ GIAO DIỆN SẢN PHẨM
+  const activePromosToday = getActivePromosTodayCached();
    container.innerHTML = matched.length > 0 ? matched.map(p => {
      const keyId = p.id || p.code;
      const safeK = getSafeKey(keyId);
@@ -3438,21 +3466,17 @@ window.filterSalesProducts = function(val) {
      }
      let activeDvtStr = activeDvtList.join(', ');
 
-     // LOGIC HUY HIỆU KHUYẾN MÃI
+    // LOGIC HUY HIỆU KHUYẾN MÃI
      let promoBadge = '';
-     if (window.promotionsList && window.promotionsList.length > 0) {
-       const activePromo = window.promotionsList.find(km => 
-           window.isPromoActiveToday(km) && 
-           km.hangHoa && 
-           km.hangHoa.toUpperCase().includes((p.code || '').toUpperCase())
-       );
-      if (activePromo) {
-            // Xử lý chuỗi để chống lỗi khi tên SP hoặc nội dung KM có chứa dấu nháy đơn (')
+     if (activePromosToday.length > 0) {
+       const pCodeUp = (p.code || '').toUpperCase();
+       const activePromo = activePromosToday.find(km => km._hangHoaUpper && km._hangHoaUpper.includes(pCodeUp));
+       if (activePromo) {
             const safeName = (p.name || '').replace(/'/g, "\\'").replace(/"/g, "&quot;");
             const safeNoiDung = (activePromo.noiDung || '').replace(/'/g, "\\'").replace(/"/g, "&quot;");
             
             promoBadge = `<button type="button" onclick="openProductPromoModal('${p.code}', '${safeName}', '${safeNoiDung}', '${activePromo.tuNgay}', '${activePromo.denNgay}')" style="display:inline-flex; align-items:center; gap:6px; background:linear-gradient(135deg, #F43F5E 0%, #BE123C 100%); color:#fff; padding:5px 12px; border-radius:8px; font-size:11.5px; font-weight:900; border:none; margin-top:6px; cursor:pointer; box-shadow:0 3px 10px rgba(225,29,72,0.3);"><i class="fa-solid fa-gift fa-bounce"></i> CÓ KM (Bấm xem)</button>`;
-        }
+       }
      }
 
      // ==========================================
@@ -3691,11 +3715,12 @@ window.filterTabProducts = function(val) {
   }
 
   let scored = [];
+  const parsedTabQuery = parseProductSearchQuery(rawVal);
   for (const [id, entry] of productIndexMap.entries()) {
     const p = entry.product;
     if (!isProductAllowedByCompanyDvt(p)) continue;
 
-    const score = getProductSearchScore(entry, rawVal);
+    const score = getProductSearchScore(entry, parsedTabQuery);
     if (score !== -1) {
       scored.push({ p, score });
     }
