@@ -725,8 +725,8 @@
     .sogoc-date-field { padding: 4px 6px; }
   }
   /* ===== TOAST NOTIFICATION CHUYÊN NGHIỆP ===== */
-  #dmsToastContainer {
-    position: fixed; top: 16px; right: 16px; z-index: 99999999;
+#dmsToastContainer {
+    position: fixed; top: 62px; right: 16px; z-index: 99999999;
     display: flex; flex-direction: column; gap: 8px;
     pointer-events: none; max-width: calc(100vw - 32px);
   }
@@ -2991,28 +2991,60 @@ window.handleLogout = async function() {
       alert("✅ Đã xóa GPS thành công! Khách hàng đã ở trạng thái trống, có thể ghim lại.");
     } catch (err) { alert("Lỗi: " + err.message); }
   };
-// HÀM CẬP NHẬT SỐ ĐIỆN THOẠI KHÁCH HÀNG + TỰ ĐỘNG ĐỒNG BỘ SANG MÁY KHÁC
-  window.updateCustomerPhone = async function(storeId) {
+// HÀM CẬP NHẬT SỐ ĐIỆN THOẠI KHÁCH HÀNG (MODAL CHUẨN APP) + TỰ ĐỘNG ĐỒNG BỘ SANG MÁY KHÁC
+  window.updateCustomerPhone = function(storeId) {
       if (!currentUser || !['admin', 'manager', 'sales'].includes(currentUser.role)) {
           return alert("⛔ Tài khoản của bạn không có quyền cập nhật số điện thoại khách hàng!");
       }
 
+      const s = stores.find(x => String(x.id) === String(storeId) || String(x.code) === String(storeId));
+      if (!s) return alert("Không tìm thấy khách hàng!");
+
+      const modalContainer = document.getElementById('dynamicModalContainer');
+      if (!modalContainer) return;
+
+      modalContainer.innerHTML = `
+        <div class="modal" style="display:flex; z-index:999999;" onclick="if(event.target === this) { document.getElementById('dynamicModalContainer').innerHTML=''; document.getElementById('dynamicModalContainer').classList.add('hidden'); }">
+          <div class="modal-content" style="max-width: 390px; padding: 20px; border-radius: 16px; animation: scaleIn 0.18s ease-out;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; border-bottom:1px solid var(--card-border); padding-bottom:10px;">
+              <h3 style="font-size:15px; font-weight:800; color:var(--primary); margin:0;"><i class="fa-solid fa-phone"></i> Cập Nhật Số Điện Thoại</h3>
+              <button type="button" class="sales-ghost-btn" onclick="document.getElementById('dynamicModalContainer').innerHTML=''; document.getElementById('dynamicModalContainer').classList.add('hidden');" style="padding:4px 8px;">✖</button>
+            </div>
+            <div style="font-size:13px; font-weight:800; color:var(--text-main); margin-bottom:4px;">[${s.code || 'KH'}] ${s.name}</div>
+            <div style="font-size:12px; color:var(--text-muted); margin-bottom:12px;">Nhập từ 9 đến 11 chữ số (bắt buộc để lên đơn).</div>
+            <form onsubmit="saveCustomerPhoneModal(event, '${s.id}')">
+              <input type="tel" id="editCustomerPhoneInput" inputmode="numeric" pattern="[0-9]*" value="${(s.phone || '').replace(/[^0-9]/g, '')}" placeholder="Nhập số điện thoại..." required autocomplete="off" style="margin:0 0 14px; padding:12px 14px; font-size:18px; font-weight:800; letter-spacing:1px; text-align:center;">
+              <div style="display:flex; gap:8px;">
+                <button type="button" class="btn" style="flex:1; justify-content:center; padding:11px;" onclick="document.getElementById('dynamicModalContainer').innerHTML=''; document.getElementById('dynamicModalContainer').classList.add('hidden');">Hủy</button>
+                <button type="submit" id="btnSaveCustPhone" class="btn btn-green" style="flex:1; justify-content:center; padding:11px; font-weight:800;"><i class="fa-solid fa-check"></i> Lưu SĐT</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      `;
+      modalContainer.classList.remove('hidden');
+      setTimeout(() => {
+        const inp = document.getElementById('editCustomerPhoneInput');
+        if (inp) { inp.focus(); inp.select(); }
+      }, 60);
+  };
+
+  window.saveCustomerPhoneModal = async function(e, storeId) {
+      e.preventDefault();
       const storeIndex = stores.findIndex(s => String(s.id) === String(storeId) || String(s.code) === String(storeId));
       if (storeIndex === -1) return alert("Không tìm thấy khách hàng!");
 
       const s = stores[storeIndex];
-      const newPhone = prompt(
-          `NHẬP SỐ ĐIỆN THOẠI CHO KHÁCH HÀNG:\n[${s.code}] ${s.name}\n(Nhập 9 - 11 chữ số, bắt buộc để bán hàng)`,
-          s.phone || ''
-      );
+      const inp = document.getElementById('editCustomerPhoneInput');
+      const phoneStr = String(inp ? inp.value : '').trim().replace(/[^0-9]/g, '');
 
-      if (newPhone === null) return;
-
-      const phoneStr = newPhone.trim().replace(/[^0-9]/g, '');
       if (phoneStr === '') return alert("⛔ Lỗi: Số điện thoại không được để trống!");
       if (phoneStr.length < 9 || phoneStr.length > 11) {
           return alert("⛔ Lỗi: Số điện thoại không hợp lệ (Phải từ 9 đến 11 số)!");
       }
+
+      const btn = document.getElementById('btnSaveCustPhone');
+      if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Đang lưu...'; }
 
       const nowIso = new Date().toISOString();
       const updatePayload = {
@@ -3023,17 +3055,14 @@ window.handleLogout = async function() {
       };
 
       try {
-          // 1. Lưu SĐT lên Firestore
           const storeRef = doc(db, "stores", String(s.id));
           await setDoc(storeRef, updatePayload, { merge: true });
 
-          // 2. Phát tín hiệu đánh thức các máy Admin & Sales khác (máy hiện tại bỏ qua nhờ lưu localStorage trước)
-         const newStoresVersion = Math.max(Date.now(), Number(localStorage.getItem("storesVersion") || 0) + 1);
+          const newStoresVersion = Math.max(Date.now(), Number(localStorage.getItem("storesVersion") || 0) + 1);
           localStorage.setItem("storesVersion", newStoresVersion);
           updateDoc(doc(db, "systemMeta", "version"), { storesVersion: newStoresVersion })
-              .catch(e => console.warn("Không thể cập nhật storesVersion:", e));
+              .catch(err => console.warn("Không thể cập nhật storesVersion:", err));
 
-          // 3. Cập nhật RAM, Index & Cache cục bộ
           stores[storeIndex] = { ...stores[storeIndex], ...updatePayload };
           if (activeVisitedStore && (String(activeVisitedStore.id) === String(s.id) || String(activeVisitedStore.code) === String(s.code))) {
               activeVisitedStore = { ...activeVisitedStore, ...updatePayload };
@@ -3042,7 +3071,9 @@ window.handleLogout = async function() {
           if (typeof saveStoresToLocalCache === 'function') await saveStoresToLocalCache(stores);
           if (typeof buildStoreIndex === 'function') buildStoreIndex();
 
-          // 4. Làm mới giao diện ngay lập tức
+          const modalContainer = document.getElementById('dynamicModalContainer');
+          if (modalContainer) { modalContainer.innerHTML = ''; modalContainer.classList.add('hidden'); }
+
           if (currentTab === 'customers' && typeof filterTabCustomers === 'function') {
               filterTabCustomers();
           } else if (currentTab === 'sales') {
@@ -3051,8 +3082,9 @@ window.handleLogout = async function() {
           }
 
           if (typeof triggerHaptic === 'function') triggerHaptic(25);
-          alert("✅ Đã cập nhật SĐT và đồng bộ sang các thiết bị khác thành công!");
+          alert("✅ Đã cập nhật SĐT và đồng bộ thành công!");
       } catch (err) {
+          if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fa-solid fa-check"></i> Lưu SĐT'; }
           if (err.code === 'permission-denied') {
               alert("⛔ Firebase đang chặn quyền sửa SĐT! Kiểm tra lại Firestore Rules.");
           } else {
@@ -3488,11 +3520,9 @@ window.selectStoreDirectly = async function(storeId, event) {
     window.updateSalesRouteVisitSummary(matched);
 
     if (customerSearchKeyword === "" && !selectedRouteCode && visitMode === 'all') {
-      container.innerHTML = `<div style="text-align:center; padding:16px; color:var(--text-muted); font-weight:700;">Nhập mã khách hàng, chọn tuyến hoặc bấm lọc Đã ghé / Chưa ghé ở trên...</div>`;
+      container.innerHTML = '';
       const hintEl = document.getElementById('customerSearchHint');
-      if (hintEl) hintEl.innerText = isSales
-        ? "Đang tính trên các tuyến được phân công của bạn."
-        : "Đang tính trên toàn bộ cửa hàng.";
+      if (hintEl) hintEl.innerText = '';
       return;
     }
 
@@ -4207,8 +4237,8 @@ window.debounceFilterTabCustomers = function(val) {
   if (!container) return;
 
   if (tabCustomerSearchKey === "" && !showOnlyPinnedGPS) {
-    container.innerHTML = `<div style="text-align:center; padding:24px; color:var(--text-muted); font-weight:700; background:var(--card-bg); border-radius:12px;">Danh sách đang ẩn. Vui lòng gõ từ khóa tìm kiếm hoặc bấm nút "Xem KH ghim GPS".</div>`;
-    if (hintEl) hintEl.innerText = "Đang ẩn dữ liệu. Hãy tìm kiếm hoặc chọn xem KH đã ghim.";
+    container.innerHTML = '';
+    if (hintEl) hintEl.innerText = '';
     return;
   }
 
@@ -4339,9 +4369,9 @@ window.filterTabProducts = function(val) {
   const hintEl = document.getElementById('tabPrdSearchHint');
   if (!container) return;
 
-  if (tabProductSearchKey === "") {
-    container.innerHTML = `<div style="text-align:center; padding:20px; color:var(--text-muted); font-weight:700; background:var(--card-bg); border-radius:12px;">Nhập mã hoặc tên vật tư để tìm kiếm...</div>`;
-    if (hintEl) hintEl.innerText = "Vui lòng gõ mã hoặc tên vật tư để tìm kiếm...";
+ if (tabProductSearchKey === "") {
+    container.innerHTML = '';
+    if (hintEl) hintEl.innerText = '';
     return;
   }
 
@@ -6860,9 +6890,9 @@ function attachListeners() {
     if (!currentUser) return;
 
     // Tự động dịch mã Đơn vị sang Tên hiển thị chuyên nghiệp
-    let companyName = "Chưa gán đơn vị";
-    let companyColor = "var(--text-muted)";
-    let companyIcon = "fa-circle-question";
+   let companyName = "DMS ĐẠI ĐÔNG";
+    let companyColor = "var(--amber)";
+    let companyIcon = "fa-bolt";
 
     if (currentUser.maNB === "BH_") {
         companyName = "NPP ĐẠI ĐÔNG";
@@ -7101,13 +7131,8 @@ window.openCompanyGpsModal = function() {
             </div>
 
             <div id="salesRouteVisitSummary"></div>
-            <div id="salesCustomerResultContainer">
-              <div style="text-align:center; padding:16px; color:var(--text-muted); font-weight:700;">Nhập mã khách hàng hoặc chọn tuyến để tìm kiếm...</div>
-            </div>
-
-            <small id="customerSearchHint" style="color:var(--text-muted); font-weight:700; display:block; margin-top:4px; font-size:11px;">
-              Đang sẵn sàng tìm kiếm...
-            </small>
+           <div id="salesCustomerResultContainer"></div>
+            <small id="customerSearchHint" style="color:var(--text-muted); font-weight:700; display:block; margin-top:4px; font-size:11px;"></small>
           ` : `
             <div class="sales-cust-box">
               <!-- Hàng 1: Mã KH + Tên KH + Nút Đổi gọn góc phải -->
@@ -7246,12 +7271,8 @@ ${activeVisitedStore ? `
           <button type="button" onclick="const inp=document.getElementById('tabCustSearchInput'); if(inp){inp.value=''; filterTabCustomers(''); inp.focus();}" style="position:absolute; right:16px; background:none; border:none; font-size:18px; color:var(--text-muted); cursor:pointer; padding:6px;" title="Xóa nhanh">✖</button>
         </div>
 
-        <div id="tabCustomerCardContainer">
-          <div style="text-align:center; padding:24px; color:var(--text-muted); font-weight:700; background:var(--card-bg); border-radius:12px;">Danh sách đang ẩn để tối ưu tốc độ. Vui lòng gõ từ khóa tìm kiếm hoặc bấm nút "Xem KH ghim GPS".</div>
-        </div>
-        <small id="tabCustSearchHint" style="color:var(--text-muted); font-weight:700; display:block; margin-top:6px;">
-          Đang ẩn dữ liệu để hệ thống chạy siêu mượt. Hãy tìm kiếm hoặc chọn xem KH đã ghim.
-        </small>
+        <div id="tabCustomerCardContainer"></div>
+        <small id="tabCustSearchHint" style="color:var(--text-muted); font-weight:700; display:block; margin-top:6px;"></small>
       `;
       setTimeout(() => filterTabCustomers(''), 50);
     }
@@ -7483,12 +7504,8 @@ ${activeVisitedStore ? `
           <button type="button" onclick="const inp=document.getElementById('tabProdSearchInput'); if(inp){inp.value=''; filterTabProducts(''); inp.focus();}" style="position:absolute; right:16px; background:none; border:none; font-size:18px; color:var(--text-muted); cursor:pointer; padding:6px;" title="Xóa nhanh">✖</button>
         </div>
 
-        <div id="productCardsContainer" style="display:grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr)); gap:10px; gap:8px;">
-          <div style="text-align:center; padding:20px; color:var(--text-muted); font-weight:700; background:var(--card-bg); border-radius:12px;">Nhập mã hoặc tên vật tư để tìm kiếm...</div>
-        </div>
-        <small id="tabPrdSearchHint" style="color:var(--text-muted); font-weight:700; display:block; margin-top:6px;">
-          Vui lòng gõ mã hoặc tên vật tư để tìm kiếm...
-        </small>
+       <div id="productCardsContainer"></div>
+        <small id="tabPrdSearchHint" style="color:var(--text-muted); font-weight:700; display:block; margin-top:6px;"></small>
       `;
     }
 
@@ -7506,8 +7523,9 @@ ${activeVisitedStore ? `
           </div>
         </div>
 
-        <div class="card" style="margin-bottom:10px; padding:10px;">
-          <input type="text" placeholder="🔍 Tìm kiếm tuyến..." oninput="filterRouteTable(this.value)" style="margin:0; padding:12px; font-size: 14px;">
+        <div class="card" style="margin-bottom:10px; padding:10px; position:relative; display:flex; align-items:center;">
+          <input type="text" id="routeSearchInput" placeholder="🔍 Tìm kiếm tuyến..." oninput="filterRouteTable(this.value)" style="margin:0; padding:12px 40px 12px 14px; font-size: 14px;">
+          <button type="button" onclick="const inp=document.getElementById('routeSearchInput'); if(inp){inp.value=''; filterRouteTable(''); inp.focus();}" style="position:absolute; right:16px; background:none; border:none; font-size:18px; color:var(--text-muted); cursor:pointer; padding:6px;" title="Xóa nhanh">✖</button>
         </div>
 
         <div id="routeCardsContainer" style="display:flex; flex-direction:column; gap:8px;">
@@ -7845,11 +7863,12 @@ else if (tab === 'users') {
           <i class="fa-solid fa-address-book" style="color:var(--primary); margin-right: 6px;"></i> Danh sách tài khoản hệ thống
         </div>
 
-        <div style="margin-bottom: 16px; position: relative;">
-          <input type="text" id="userSearchInput" placeholder="🔍 Gõ mã NV, tên NV, Đơn vị hoặc email để tìm nhanh..."
+       <div style="margin-bottom: 16px; position: relative; display: flex; align-items: center;">
+          <input type="text" id="userSearchInput" placeholder="Gõ mã NV, tên NV, Đơn vị hoặc email để tìm nhanh..."
                  oninput="filterUsersList(this.value)" autocomplete="off" 
-                 style="width: 100%; padding: 14px 16px 14px 40px; border-radius: 12px; border: 1px solid var(--card-border); font-size: 14px; font-weight: 700; background: var(--card-bg); color: var(--text-main); outline: none;">
-          <i class="fa-solid fa-magnifying-glass" style="position: absolute; left: 16px; top: 50%; transform: translateY(-50%); color: var(--text-muted);"></i>
+                 style="margin: 0; width: 100%; padding: 14px 42px 14px 40px; border-radius: 12px; border: 1px solid var(--card-border); font-size: 14px; font-weight: 700; background: var(--card-bg); color: var(--text-main); outline: none;">
+          <i class="fa-solid fa-magnifying-glass" style="position: absolute; left: 16px; color: var(--text-muted);"></i>
+          <button type="button" onclick="const inp=document.getElementById('userSearchInput'); if(inp){inp.value=''; filterUsersList(''); inp.focus();}" style="position:absolute; right:10px; background:none; border:none; font-size:18px; color:var(--text-muted); cursor:pointer; padding:6px;" title="Xóa nhanh">✖</button>
         </div>
         
         <div id="userSearchEmptyState" style="display: none; text-align: center; padding: 30px; color: var(--text-muted); font-weight: 800; background: var(--card-bg); border-radius: 12px; border: 1px dashed var(--card-border); margin-bottom: 20px;">
