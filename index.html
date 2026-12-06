@@ -14324,58 +14324,86 @@ window.validateAndGoToStep2 = function() {
   
   const totalSales = salesUsers.length;
 
-  if (!window._masterKpiState.salesAllocations.initialized) {
-     salesUsers.forEach(s => {
-       window._masterKpiState.salesAllocations[s.code] = { name: s.name, companies: {}, skus: {} };
-     });
+  const alloc = window._masterKpiState.salesAllocations;
+  const isFirstInit = !alloc.initialized;
 
-     window._masterKpiState.companies.forEach(c => {
-         let compAssignedTotal = 0;
-         let skuAssignedTotal = {};
-         c.focusSkus.forEach(sku => skuAssignedTotal[sku.skuCode] = 0);
+  salesUsers.forEach(s => {
+    if (!alloc[s.code]) {
+      alloc[s.code] = { name: s.name, companies: {}, skus: {} };
+    }
+  });
 
-         salesUsers.forEach((s, idx) => {
-             // Người cuối gánh số dôi dư (Fix lỗi phép chia không tròn)
-             if (idx === totalSales - 1) {
-                 window._masterKpiState.salesAllocations[s.code].companies[c.compCode] = c.target - compAssignedTotal;
-                 c.focusSkus.forEach(sku => {
-                     window._masterKpiState.salesAllocations[s.code].skus[sku.skuCode] = sku.qty - skuAssignedTotal[sku.skuCode];
-                 });
-             } else {
-                 let compVal = Math.round(c.target / totalSales);
-                 window._masterKpiState.salesAllocations[s.code].companies[c.compCode] = compVal;
-                 compAssignedTotal += compVal;
+  window._masterKpiState.companies.forEach(c => {
+    // 1. Kiểm tra Công ty: nếu lần đầu HOẶC tổng đang rải cho các NV bằng 0 -> tự động chia đều
+    const curCompSum = salesUsers.reduce((sum, s) => sum + Number(alloc[s.code].companies[c.compCode] || 0), 0);
+    if (isFirstInit || (curCompSum === 0 && c.target > 0)) {
+      let compAssigned = 0;
+      salesUsers.forEach((s, idx) => {
+        const val = (idx === totalSales - 1) ? (c.target - compAssigned) : Math.round(c.target / totalSales);
+        alloc[s.code].companies[c.compCode] = val;
+        compAssigned += val;
+      });
+    } else {
+      salesUsers.forEach(s => {
+        if (alloc[s.code].companies[c.compCode] === undefined) alloc[s.code].companies[c.compCode] = 0;
+      });
+    }
 
-                 c.focusSkus.forEach(sku => {
-                     let skuVal = Math.round(sku.qty / totalSales);
-                     window._masterKpiState.salesAllocations[s.code].skus[sku.skuCode] = skuVal;
-                     skuAssignedTotal[sku.skuCode] += skuVal;
-                 });
-             }
-         });
-     });
-     window._masterKpiState.salesAllocations.initialized = true;
-  } else {
-     // NẾU LÀ "XEM & SỬA": Tự động vá (Patch) nếu Admin thêm công ty/SKU mới ở Bước 1
-     salesUsers.forEach(s => {
-         if (!window._masterKpiState.salesAllocations[s.code]) {
-             window._masterKpiState.salesAllocations[s.code] = { name: s.name, companies: {}, skus: {} };
-         }
-         window._masterKpiState.companies.forEach(c => {
-             if (window._masterKpiState.salesAllocations[s.code].companies[c.compCode] === undefined) {
-                 window._masterKpiState.salesAllocations[s.code].companies[c.compCode] = 0;
-             }
-             c.focusSkus.forEach(sku => {
-                 if (window._masterKpiState.salesAllocations[s.code].skus[sku.skuCode] === undefined) {
-                     window._masterKpiState.salesAllocations[s.code].skus[sku.skuCode] = 0;
-                 }
-             });
-         });
-     });
-  }
-  
-  // Chuyển sang hiển thị Bước 2 với ĐÚNG danh sách NV đã chọn
+    // 2. Kiểm tra từng SKU: nếu lần đầu HOẶC tổng đang rải bằng 0 -> tự động chia đều
+    c.focusSkus.forEach(sku => {
+      const curSkuSum = salesUsers.reduce((sum, s) => sum + Number(alloc[s.code].skus[sku.skuCode] || 0), 0);
+      if (isFirstInit || (curSkuSum === 0 && sku.qty > 0)) {
+        let skuAssigned = 0;
+        salesUsers.forEach((s, idx) => {
+          const val = (idx === totalSales - 1) ? (sku.qty - skuAssigned) : Math.round(sku.qty / totalSales);
+          alloc[s.code].skus[sku.skuCode] = val;
+          skuAssigned += val;
+        });
+      } else {
+        salesUsers.forEach(s => {
+          if (alloc[s.code].skus[sku.skuCode] === undefined) alloc[s.code].skus[sku.skuCode] = 0;
+        });
+      }
+    });
+  });
+
+  alloc.initialized = true;
   renderMasterKpiStep2(salesUsers);
+};
+
+window.autoSplitMasterKpiStep2 = function() {
+  const allSales = typeof users !== 'undefined' ? users.filter(u => u.role === 'sales' && u.active !== false) : [];
+  const salesUsers = allSales.filter(u => window._masterKpiState.selectedSalesCodes.includes(u.code));
+  if (salesUsers.length === 0) return;
+
+  const totalSales = salesUsers.length;
+  const alloc = window._masterKpiState.salesAllocations;
+
+  salesUsers.forEach(s => {
+    if (!alloc[s.code]) alloc[s.code] = { name: s.name, companies: {}, skus: {} };
+  });
+
+  window._masterKpiState.companies.forEach(c => {
+    let compAssigned = 0;
+    salesUsers.forEach((s, idx) => {
+      const val = (idx === totalSales - 1) ? (c.target - compAssigned) : Math.round(c.target / totalSales);
+      alloc[s.code].companies[c.compCode] = val;
+      compAssigned += val;
+    });
+
+    c.focusSkus.forEach(sku => {
+      let skuAssigned = 0;
+      salesUsers.forEach((s, idx) => {
+        const val = (idx === totalSales - 1) ? (sku.qty - skuAssigned) : Math.round(sku.qty / totalSales);
+        alloc[s.code].skus[sku.skuCode] = val;
+        skuAssigned += val;
+      });
+    });
+  });
+
+  alloc.initialized = true;
+  renderMasterKpiStep2(salesUsers);
+  if (typeof triggerHaptic === 'function') triggerHaptic(20);
 };
 window.renderMasterKpiStep2 = function(salesUsers) {
     const modalContainer = document.getElementById('dynamicModalContainer');
@@ -14539,6 +14567,9 @@ tfoot td { text-align: right !important; padding-right: 12px !important; }
                     </div>
                     
                     <div class="pro-grid-header-right">
+                        <button type="button" class="btn btn-sm btn-amber" onclick="autoSplitMasterKpiStep2()" style="font-weight: 800; padding: 8px 14px; border-radius: 8px;" title="Tự động chia đều lại cho tất cả nhân viên đang chọn">
+                            <i class="fa-solid fa-wand-magic-sparkles"></i> Chia đều
+                        </button>
                         <button type="button" class="btn btn-sm btn-red" onclick="closeTargetModal()" style="font-weight: 800; padding: 8px 16px; border-radius: 8px;">
                             ✖ Đóng
                         </button>
