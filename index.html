@@ -18171,36 +18171,73 @@ window.evaluateVehicleAlerts = function(v) {
   return { worstLevel, alerts, nextMeter, remainMeter, unit };
 };
 
-window.loadFleetData = async function(forceServer = false) {
-  if (!forceServer && window._fleetLoaded && window.fleetVehicles.length > 0) return;
+window._fleetVehiclesLoaded = false;
+window._fleetLogsLoaded = false;
+window._fleetLogsWindowDays = 60; // Mặc định chỉ tải nhật ký 60 ngày gần nhất cho siêu nhẹ
+
+window.getVnDateMinusDays = function(days) {
+  const { todayUtcMs } = window.getVnTodayAndMonth();
+  const d = new Date(todayUtcMs - Number(days || 0) * 86400000);
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+};
+
+// includeLogs = false mặc định -> lúc mới đăng nhập chỉ tải danh sách xe (vài KB), không tải ảnh nhật ký
+window.loadFleetData = async function(forceServer = false, includeLogs = false) {
   try {
-    const [vSnap, lSnap] = await Promise.all([
-      getDocs(collection(db, "fleetVehicles")),
-      getDocs(query(collection(db, "fleetLogs"), limit(300)))
-    ]);
+    const needVehicles = forceServer || !window._fleetVehiclesLoaded;
+    const needLogs = includeLogs && (forceServer || !window._fleetLogsLoaded);
+    if (!needVehicles && !needLogs) return;
 
-    window.fleetVehicles = vSnap.docs
-      .map(d => ({ id: d.id, ...d.data() }))
-      .filter(v => !v.isDeleted)
-      .sort((a, b) => String(a.plateNumber || '').localeCompare(String(b.plateNumber || ''), 'vi'));
+    const tasks = [];
+    if (needVehicles) {
+      tasks.push(getDocs(collection(db, "fleetVehicles")));
+    } else {
+      tasks.push(Promise.resolve(null));
+    }
 
-    window.fleetLogs = lSnap.docs
-      .map(d => ({ id: d.id, ...d.data() }))
-      .filter(l => !l.isDeleted)
-      .sort((a, b) => String(b.checkDate || b.createdAt || '').localeCompare(String(a.checkDate || a.createdAt || '')));
+    if (needLogs) {
+      const days = Number(window._fleetLogsWindowDays || 60);
+      const qLogs = days > 0
+        ? query(collection(db, "fleetLogs"), where("checkDate", ">=", window.getVnDateMinusDays(days)))
+        : query(collection(db, "fleetLogs"), limit(1000));
+      tasks.push(getDocs(qLogs));
+    } else {
+      tasks.push(Promise.resolve(null));
+    }
 
-    window._fleetLoaded = true;
+    const [vSnap, lSnap] = await Promise.all(tasks);
 
-    // Cập nhật số lượng cảnh báo đỏ lên thanh Tab
-    let alertCount = 0;
-    window.fleetVehicles.forEach(v => {
-      if (v.status !== 'inactive') {
-        const ev = window.evaluateVehicleAlerts(v);
-        if (ev.worstLevel === 'danger' || ev.worstLevel === 'warning') alertCount++;
-      }
-    });
-    window._fleetAlertTotalCount = alertCount;
-    if (typeof renderTabBarOrder === 'function') renderTabBarOrder();
+    if (vSnap) {
+      window.fleetVehicles = vSnap.docs
+        .map(d => ({ id: d.id, ...d.data() }))
+        .filter(v => !v.isDeleted)
+        .sort((a, b) => String(a.plateNumber || '').localeCompare(String(b.plateNumber || ''), 'vi'));
+      window._fleetVehiclesLoaded = true;
+    }
+
+    if (lSnap) {
+      window.fleetLogs = lSnap.docs
+        .map(d => ({ id: d.id, ...d.data() }))
+        .filter(l => !l.isDeleted)
+        .sort((a, b) => String(b.checkDate || b.createdAt || '').localeCompare(String(a.checkDate || a.createdAt || '')));
+      window._fleetLogsLoaded = true;
+    }
+
+    window._fleetLoaded = window._fleetVehiclesLoaded && window._fleetLogsLoaded;
+
+    if (typeof window.recalculateFleetAlertBadge === 'function') {
+      window.recalculateFleetAlertBadge();
+    } else {
+      let alertCount = 0;
+      window.fleetVehicles.forEach(v => {
+        if (v.status !== 'inactive') {
+          const ev = window.evaluateVehicleAlerts(v);
+          if (ev.worstLevel === 'danger' || ev.worstLevel === 'warning') alertCount++;
+        }
+      });
+      window._fleetAlertTotalCount = alertCount;
+      if (typeof renderTabBarOrder === 'function') renderTabBarOrder();
+    }
   } catch (err) {
     console.error("Lỗi tải dữ liệu đội xe:", err);
   }
@@ -18212,10 +18249,13 @@ window.renderFleetTab = async function(container) {
     return;
   }
 
-  if (!window._fleetLoaded) {
-    container.innerHTML = `<div style="text-align:center; padding:50px; color:var(--text-muted); font-weight:800;"><i class="fa-solid fa-spinner fa-spin fa-2x"></i><br><br>Đang tải hồ sơ đội xe & lịch bảo trì...</div>`;
-    await window.loadFleetData(false);
+  if (!window._fleetVehiclesLoaded || !window._fleetLogsLoaded) {
+    container.innerHTML = `<div style="text-align:center; padding:50px; color:var(--text-muted); font-weight:800;"><i class="fa-solid fa-spinner fa-spin fa-2x"></i><br><br>Đang tải hồ sơ đội xe & nhật ký bảo trì...</div>`;
+    await window.loadFleetData(false, true);
   }
+
+  const isAdmin = currentUser.role === 'admin';
+  const curWin = Number(window._fleetLogsWindowDays || 60);
 
   container.innerHTML = `
     <div class="tab-header-actions">
@@ -18226,22 +18266,34 @@ window.renderFleetTab = async function(container) {
         <button class="btn btn-amber btn-sm" onclick="openVehicleFormModal()" style="font-weight:800;">
           <i class="fa-solid fa-plus"></i> Thêm Xe Mới
         </button>
-        <button class="btn btn-blue btn-sm" onclick="loadFleetData(true).then(() => renderFleetTab(document.getElementById('tabPane_fleet')))" style="font-weight:800;">
+        <button class="btn btn-blue btn-sm" onclick="loadFleetData(true, true).then(() => renderFleetTab(document.getElementById('tabPane_fleet')))" style="font-weight:800;">
           <i class="fa-solid fa-rotate"></i> Làm mới
         </button>
         <button class="btn btn-green btn-sm" onclick="exportFleetExcel()" style="font-weight:800;">
           <i class="fa-solid fa-file-excel"></i> Xuất Excel
         </button>
+        ${isAdmin ? `
+          <button class="btn btn-red btn-sm" onclick="openCleanupFleetPhotosModal()" style="font-weight:800;" title="Xóa ảnh bảo trì cũ để nhẹ Firebase, giữ nguyên toàn bộ số liệu">
+            <i class="fa-solid fa-broom"></i> Dọn ảnh cũ
+          </button>
+        ` : ''}
       </div>
     </div>
 
     <div id="fleetStatsRow" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(135px, 1fr)); gap:8px; margin-bottom:12px;"></div>
 
     <div class="sogoc-filter-card" style="margin-bottom:12px;">
-      <div class="sales-seg-track">
-        <button type="button" class="sales-seg-btn ${window._fleetFilterType==='all'?'active':''}" onclick="window._fleetFilterType='all'; renderFleetCardsOnly();">Tất cả xe</button>
-        <button type="button" class="sales-seg-btn ${window._fleetFilterType==='truck'?'active':''}" onclick="window._fleetFilterType='truck'; renderFleetCardsOnly();"><i class="fa-solid fa-truck" style="color:#2563EB;"></i> Xe Tải</button>
-        <button type="button" class="sales-seg-btn ${window._fleetFilterType==='forklift'?'active':''}" onclick="window._fleetFilterType='forklift'; renderFleetCardsOnly();"><i class="fa-solid fa-dolly" style="color:#D97706;"></i> Xe Nâng</button>
+      <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+        <div class="sales-seg-track" style="flex:1; min-width:220px;">
+          <button type="button" class="sales-seg-btn ${window._fleetFilterType==='all'?'active':''}" onclick="window._fleetFilterType='all'; renderFleetCardsOnly();">Tất cả xe</button>
+          <button type="button" class="sales-seg-btn ${window._fleetFilterType==='truck'?'active':''}" onclick="window._fleetFilterType='truck'; renderFleetCardsOnly();"><i class="fa-solid fa-truck" style="color:#2563EB;"></i> Xe Tải</button>
+          <button type="button" class="sales-seg-btn ${window._fleetFilterType==='forklift'?'active':''}" onclick="window._fleetFilterType='forklift'; renderFleetCardsOnly();"><i class="fa-solid fa-dolly" style="color:#D97706;"></i> Xe Nâng</button>
+        </div>
+        <select onchange="changeFleetLogsWindow(this.value)" title="Phạm vi tải nhật ký bảo trì" style="width:auto; min-width:150px; margin:0; padding:8px 10px; font-size:12.5px; font-weight:800; border-radius:9px; color:var(--primary);">
+          <option value="60" ${curWin===60?'selected':''}>Nhật ký: 60 ngày</option>
+          <option value="180" ${curWin===180?'selected':''}>Nhật ký: 6 tháng</option>
+          <option value="0" ${curWin===0?'selected':''}>Nhật ký: Tất cả</option>
+        </select>
       </div>
       <div style="position:relative; display:flex; align-items:center;">
         <input type="text" id="fleetSearchInput" placeholder="🔍 Tìm biển số, mã xe, model, tài xế..." value="${(window._fleetSearchKey || '').replace(/"/g, '&quot;')}" oninput="window._fleetSearchKey=this.value; renderFleetCardsOnly();" autocomplete="off" style="margin:0; padding:10px 36px 10px 12px; font-size:14px; font-weight:700; border-radius:9px;">
@@ -19070,7 +19122,11 @@ window.openVehicleHistoryModal = function(vehicleId) {
                       <img src="${src}" onclick="openImageLightbox(window.fleetLogs.find(x=>x.id==='${log.id}')?.photos[${pIdx}], '${v.plateNumber} - ${formatDateDDMMYYYY(log.checkDate)}')" style="width:74px; height:74px; border-radius:8px; object-fit:cover; border:1px solid var(--card-border); cursor:zoom-in;" loading="lazy">
                     `).join('')}
                   </div>
-                ` : ''}
+                ` : (log.photosCleanedAt ? `
+                  <div style="font-size:11px; color:var(--text-muted); font-style:italic;">
+                    <i class="fa-solid fa-broom"></i> Đã dọn ${log.cleanedPhotoCount || ''} ảnh cũ ngày ${formatDateDDMMYYYY(String(log.photosCleanedAt).slice(0, 10))} để tiết kiệm dung lượng (số liệu & chi phí giữ nguyên).
+                  </div>
+                ` : '')}
               </div>
             `;
           }).join('') : `<div style="text-align:center; padding:36px; color:var(--text-muted); font-weight:700;">Xe này chưa có phiếu kiểm tra / bảo trì nào.</div>`}
@@ -19132,6 +19188,175 @@ window.exportFleetExcel = function() {
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(sheet2), "LichSuBaoTri");
   const { todayStr } = window.getVnTodayAndMonth();
   XLSX.writeFile(wb, `QuanLyDoiXe_BaoTri_${todayStr}.xlsx`);
+};
+  // =========================================================================
+// TỐI ƯU KỲ TẢI NHẬT KÝ & CÔNG CỤ DỌN ẢNH CŨ ĐỘI XE (GIỮ NGUYÊN SỐ LIỆU)
+// =========================================================================
+window.changeFleetLogsWindow = async function(daysVal) {
+  window._fleetLogsWindowDays = Number(daysVal || 0);
+  window._fleetLogsLoaded = false;
+  const pane = document.getElementById('tabPane_fleet');
+  if (pane) await window.renderFleetTab(pane);
+};
+
+window._fleetCleanupPreview = { cutoffDate: '', docs: [], totalPhotos: 0, totalMB: 0 };
+
+window.openCleanupFleetPhotosModal = function() {
+  if (!currentUser || currentUser.role !== 'admin') {
+    return alert("⛔ Chỉ tài khoản Admin mới có quyền dọn ảnh cũ của Đội Xe!");
+  }
+  const modalContainer = document.getElementById('dynamicModalContainer');
+  if (!modalContainer) return;
+
+  modalContainer.innerHTML = `
+    <div class="modal" style="display:flex; z-index:999999;" onclick="if(event.target === this) { document.getElementById('dynamicModalContainer').innerHTML=''; document.getElementById('dynamicModalContainer').classList.add('hidden'); }">
+      <div class="modal-content" style="max-width:460px; padding:20px; border-radius:18px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; border-bottom:1px solid var(--card-border); padding-bottom:10px;">
+          <h3 style="font-size:16px; font-weight:900; color:#E11D48; margin:0;">
+            <i class="fa-solid fa-broom"></i> Dọn Ảnh Bảo Trì Cũ (Giữ Số Liệu)
+          </h3>
+          <button type="button" class="sales-ghost-btn" onclick="document.getElementById('dynamicModalContainer').innerHTML=''; document.getElementById('dynamicModalContainer').classList.add('hidden');">✖</button>
+        </div>
+
+        <div style="font-size:13px; color:var(--text-muted); line-height:1.5; margin-bottom:14px;">
+          Công cụ sẽ <b style="color:#E11D48;">xóa sạch hình ảnh minh chứng</b> trong các phiếu kiểm tra quá hạn chọn bên dưới để giải phóng dung lượng Firebase.
+          <b style="color:#059669;">Toàn bộ ngày kiểm tra, số KM/giờ máy, hạng mục lỗi và chi phí sửa chữa vẫn được giữ nguyên 100%.</b>
+        </div>
+
+        <label style="font-size:12px; font-weight:800; color:var(--text-main); display:block; margin-bottom:6px;">
+          Giữ lại ảnh của các phiếu trong vòng:
+        </label>
+        <select id="fleetCleanupDaysSelect" onchange="scanOldFleetPhotos()" style="margin:0 0 12px; padding:11px; font-size:14px; font-weight:800; color:var(--primary); border-radius:10px;">
+          <option value="30">30 ngày gần nhất (Dọn ảnh cũ hơn 30 ngày)</option>
+          <option value="60" selected>60 ngày gần nhất (Khuyên dùng - Dọn ảnh cũ hơn 60 ngày)</option>
+          <option value="90">90 ngày gần nhất (Dọn ảnh cũ hơn 90 ngày)</option>
+          <option value="180">6 tháng gần nhất (Dọn ảnh cũ hơn 180 ngày)</option>
+        </select>
+
+        <div id="fleetCleanupScanResult" style="background:var(--bg-dark); border:1px dashed var(--card-border); border-radius:12px; padding:14px; margin-bottom:16px; text-align:center; font-size:13px; color:var(--text-muted);">
+          <i class="fa-solid fa-spinner fa-spin"></i> Đang quét dữ liệu trên Firebase...
+        </div>
+
+        <div style="display:flex; gap:8px;">
+          <button type="button" class="btn" style="flex:1; justify-content:center; padding:12px;" onclick="document.getElementById('dynamicModalContainer').innerHTML=''; document.getElementById('dynamicModalContainer').classList.add('hidden');">
+            Đóng
+          </button>
+          <button type="button" id="btnExecFleetCleanup" class="btn btn-red" disabled onclick="executeCleanupOldFleetPhotos()" style="flex:1.4; justify-content:center; padding:12px; font-weight:900; opacity:0.5;">
+            <i class="fa-solid fa-trash-can"></i> DỌN SẠCH ẢNH CŨ
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+  modalContainer.classList.remove('hidden');
+  window.scanOldFleetPhotos();
+};
+
+window.scanOldFleetPhotos = async function() {
+  const resBox = document.getElementById('fleetCleanupScanResult');
+  const execBtn = document.getElementById('btnExecFleetCleanup');
+  const sel = document.getElementById('fleetCleanupDaysSelect');
+  if (!resBox || !sel) return;
+
+  const days = Number(sel.value || 60);
+  const cutoffDate = window.getVnDateMinusDays(days);
+
+  resBox.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Đang kiểm tra phiếu trước ngày <b>${formatDateDDMMYYYY(cutoffDate)}</b>...`;
+  if (execBtn) { execBtn.disabled = true; execBtn.style.opacity = '0.5'; }
+
+  try {
+    const snap = await getDocs(query(collection(db, "fleetLogs"), where("checkDate", "<", cutoffDate)));
+    let targetDocs = [];
+    let totalPhotos = 0;
+    let totalBytes = 0;
+
+    snap.forEach(docSnap => {
+      const d = docSnap.data();
+      if (d && !d.isDeleted && Array.isArray(d.photos) && d.photos.length > 0) {
+        targetDocs.push({ id: docSnap.id, photoCount: d.photos.length });
+        totalPhotos += d.photos.length;
+        d.photos.forEach(str => { totalBytes += String(str || '').length; });
+      }
+    });
+
+    const totalMB = (totalBytes / (1024 * 1024)).toFixed(2);
+    window._fleetCleanupPreview = { cutoffDate, docs: targetDocs, totalPhotos, totalMB };
+
+    if (targetDocs.length === 0) {
+      resBox.innerHTML = `
+        <div style="color:#059669; font-weight:800;">
+          <i class="fa-solid fa-circle-check fa-lg" style="margin-bottom:6px;"></i><br>
+          Hệ thống đang rất gọn! Không có ảnh bảo trì nào cũ hơn ngày ${formatDateDDMMYYYY(cutoffDate)}.
+        </div>
+      `;
+    } else {
+      resBox.innerHTML = `
+        <div style="font-size:13px; color:var(--text-main); line-height:1.6;">
+          Mốc quét: Phiếu trước ngày <b style="color:var(--primary);">${formatDateDDMMYYYY(cutoffDate)}</b><br>
+          Tìm thấy <b style="color:#D97706;">${targetDocs.length} phiếu</b> chứa <b style="color:#E11D48;">${totalPhotos} tấm ảnh</b><br>
+          Dung lượng sẽ giải phóng: <b style="color:#059669; font-size:16px;">~${totalMB} MB</b>
+        </div>
+      `;
+      if (execBtn) { execBtn.disabled = false; execBtn.style.opacity = '1'; }
+    }
+  } catch (err) {
+    resBox.innerHTML = `<span style="color:#E11D48; font-weight:800;">⛔ Lỗi quét dữ liệu: ${err.message}</span>`;
+  }
+};
+
+window.executeCleanupOldFleetPhotos = async function() {
+  const { cutoffDate, docs, totalPhotos, totalMB } = window._fleetCleanupPreview || {};
+  if (!docs || docs.length === 0) return;
+
+  const ok = await window.showCustomConfirm(
+    "Xác Nhận Dọn Ảnh Bảo Trì Cũ",
+    `Bạn sắp xóa vĩnh viễn ${totalPhotos} ảnh (~${totalMB} MB) trong ${docs.length} phiếu trước ngày ${formatDateDDMMYYYY(cutoffDate)}.\n\nSố liệu bảo trì & chi phí vẫn giữ nguyên 100%. Tiếp tục?`,
+    "fa-broom",
+    "Dọn sạch ngay",
+    "Hủy"
+  );
+  if (!ok) return;
+
+  const execBtn = document.getElementById('btnExecFleetCleanup');
+  if (execBtn) { execBtn.disabled = true; execBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Đang dọn...'; }
+
+  try {
+    const nowIso = new Date().toISOString();
+    const cleanedMap = new Map();
+
+    for (let i = 0; i < docs.length; i += 400) {
+      const chunk = docs.slice(i, i + 400);
+      const batch = writeBatch(db);
+      chunk.forEach(item => {
+        batch.update(doc(db, "fleetLogs", item.id), {
+          photos: [],
+          photosCleanedAt: nowIso,
+          cleanedPhotoCount: item.photoCount,
+          updatedAt: nowIso
+        });
+        cleanedMap.set(item.id, item.photoCount);
+      });
+      await batch.commit();
+    }
+
+    // Đồng bộ lại ngay trên RAM
+    (window.fleetLogs || []).forEach(log => {
+      if (cleanedMap.has(log.id)) {
+        log.photos = [];
+        log.photosCleanedAt = nowIso;
+        log.cleanedPhotoCount = cleanedMap.get(log.id);
+      }
+    });
+
+    document.getElementById('dynamicModalContainer').innerHTML = '';
+    document.getElementById('dynamicModalContainer').classList.add('hidden');
+    if (typeof window.renderFleetCardsOnly === 'function') window.renderFleetCardsOnly();
+    if (typeof playSystemSound === 'function') playSystemSound('success');
+    alert(`✅ Đã dọn sạch ${totalPhotos} ảnh cũ (giải phóng ~${totalMB} MB) và giữ nguyên toàn bộ số liệu!`);
+  } catch (err) {
+    if (execBtn) { execBtn.disabled = false; execBtn.innerHTML = '<i class="fa-solid fa-trash-can"></i> DỌN SẠCH ẢNH CŨ'; }
+    alert("⛔ Lỗi khi dọn ảnh: " + err.message);
+  }
 };
 </script>
 </body>
