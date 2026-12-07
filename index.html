@@ -1266,7 +1266,47 @@ let compListenerUnsub = null;
   };
 
 let defaultTabOrder = ['sales', 'soGocBH', 'ctkm', 'customers', 'productsAdmin', 'routes', 'company', 'gocSales', 'chiTieu', 'kpi', 'users', 'fleet'];
-  let currentTabOrder = [...defaultTabOrder];
+ let currentTabOrder = [...defaultTabOrder];
+  const ROOT_ADMIN_EMAILS = ['phanthanhhuy98@gmail.com'];
+
+const ALL_TABS_META = [
+  { key: 'sales',         label: 'Bán Hàng',   icon: 'fa-cart-shopping' },
+  { key: 'soGocBH',       label: 'Sổ Gốc BH',  icon: 'fa-book' },
+  { key: 'ctkm',          label: 'CTKM',       icon: 'fa-gift' },
+  { key: 'customers',     label: 'Khách Hàng', icon: 'fa-address-book' },
+  { key: 'productsAdmin', label: 'Hàng / VT',  icon: 'fa-boxes-stacked' },
+  { key: 'routes',        label: 'Tuyến',      icon: 'fa-route' },
+  { key: 'company',       label: 'Công Ty',    icon: 'fa-building' },
+  { key: 'gocSales',      label: 'Góc Sales',  icon: 'fa-lightbulb' },
+  { key: 'chiTieu',       label: 'Chỉ Tiêu',   icon: 'fa-crosshairs' },
+  { key: 'kpi',           label: 'Hiệu Suất',  icon: 'fa-chart-pie' },
+  { key: 'users',         label: 'Nhân Viên',  icon: 'fa-users' },
+  { key: 'fleet',         label: 'Đội Xe',     icon: 'fa-truck-fast' }
+];
+
+window.isRootAdmin = function(userObj = currentUser) {
+  if (!userObj) return false;
+  const mail = String(userObj.email || '').trim().toLowerCase();
+  const code = String(userObj.code || '').trim().toUpperCase();
+  return ROOT_ADMIN_EMAILS.includes(mail) || (String(userObj.role || '').toLowerCase() === 'admin' && code === 'NV-ADMIN');
+};
+
+window.getDefaultTabsByRole = function(role) {
+  const r = String(role || 'sales').toLowerCase();
+  if (r === 'admin' || r === 'manager') return [...defaultTabOrder];
+  if (r === 'accountant') return ['soGocBH'];
+  if (r === 'viewer') return ['customers'];
+  return ['sales', 'soGocBH', 'ctkm', 'customers', 'productsAdmin', 'gocSales', 'chiTieu'];
+};
+
+window.canUserAccessTab = function(tabKey, userObj = currentUser) {
+  if (!userObj) return false;
+  if (window.isRootAdmin(userObj)) return true;
+  if (Array.isArray(userObj.allowedTabs)) {
+    return userObj.allowedTabs.includes(tabKey);
+  }
+  return window.getDefaultTabsByRole(userObj.role).includes(tabKey);
+};
 
   let searchDebounceTimer = null;
   let productSearchDebounceTimer = null;
@@ -2844,15 +2884,16 @@ window.allStores = (cachedStores || []).filter(s => !s.isDeleted);
         await setDoc(userRef, { currentSessionId: localSessionId }, { merge: true });
     }
 
-    currentUser = { 
-      uid: user.uid, 
-      email: user.email, 
-      name: profile.name, 
-      code: profile.code, 
-      role: (profile.role || 'sales').toLowerCase(),
-      maNB: profile.maNB || '',
-      assignedRoutes: profile.assignedRoutes || [] 
-    };
+   currentUser = { 
+  uid: user.uid, 
+  email: user.email, 
+  name: profile.name, 
+  code: profile.code, 
+  role: (profile.role || 'sales').toLowerCase(),
+  maNB: profile.maNB || '',
+  assignedRoutes: profile.assignedRoutes || [],
+  allowedTabs: Array.isArray(profile.allowedTabs) ? profile.allowedTabs : null
+};
 
     const isAccountant = currentUser && currentUser.role === 'accountant';
     if (isAccountant) currentTab = 'soGocBH';
@@ -3115,10 +3156,17 @@ try {
                     return;
                 }
 
-                if (data.currentSessionId && data.currentSessionId !== localSessionId) {
+             if (data.currentSessionId && data.currentSessionId !== localSessionId) {
                     alert("⚠️ ĐĂNG NHẬP NƠI KHÁC!\nTài khoản này vừa được đăng nhập ở một thiết bị mới. Máy này sẽ tự động đăng xuất ra ngoài để bảo mật.");
                     if (window._userAuthListener) window._userAuthListener();
                     await signOut(authSvc);
+                }
+
+                // Tự cập nhật quyền Tab ngay lập tức không cần đăng xuất
+                const incomingTabs = Array.isArray(data.allowedTabs) ? data.allowedTabs : null;
+                if (JSON.stringify(incomingTabs) !== JSON.stringify(currentUser.allowedTabs)) {
+                    currentUser.allowedTabs = incomingTabs;
+                    renderUI();
                 }
             }
         });
@@ -7136,6 +7184,115 @@ window.filterUsersList = function(val) {
       emptyState.style.display = visibleCount === 0 ? 'block' : 'none';
     }
   };
+  window.openUserTabPermissionsModal = function(uid) {
+  if (!window.isRootAdmin()) {
+    return alert("⛔ Chỉ tài khoản Admin gốc mới có quyền phân quyền Tab!");
+  }
+  const target = users.find(u => u.uid === uid || u.id === uid);
+  if (!target) return alert("Không tìm thấy nhân viên!");
+  if (window.isRootAdmin(target)) {
+    return alert("ℹ️ Tài khoản Admin gốc luôn có toàn quyền trên tất cả các tab.");
+  }
+
+  const isCustom = Array.isArray(target.allowedTabs);
+  const activeTabs = isCustom ? target.allowedTabs : window.getDefaultTabsByRole(target.role);
+
+  const modalContainer = document.getElementById('dynamicModalContainer');
+  if (!modalContainer) return;
+
+  modalContainer.innerHTML = `
+    <div class="modal" style="display:flex; z-index:999999;" onclick="if(event.target === this) { document.getElementById('dynamicModalContainer').innerHTML=''; document.getElementById('dynamicModalContainer').classList.add('hidden'); }">
+      <div class="modal-content" style="max-width:460px; padding:20px; border-radius:18px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; border-bottom:1px solid var(--card-border); padding-bottom:10px;">
+          <h3 style="font-size:15px; font-weight:800; color:var(--primary); margin:0;">
+            <i class="fa-solid fa-sliders"></i> Phân Quyền Tab
+          </h3>
+          <button type="button" class="btn btn-red btn-sm" onclick="document.getElementById('dynamicModalContainer').innerHTML=''; document.getElementById('dynamicModalContainer').classList.add('hidden');">Đóng</button>
+        </div>
+
+        <div style="margin-bottom:12px; padding:10px 12px; border-radius:10px; background:var(--bg-dark); border:1px solid var(--card-border);">
+          <div style="font-size:14px; font-weight:800; color:var(--text-main);">[${target.code || ''}] ${target.name || ''}</div>
+          <div style="font-size:12px; color:var(--text-muted); margin-top:2px;">
+            Vai trò: <b>${(target.role || 'sales').toUpperCase()}</b> •
+            Chế độ: <b style="color:${isCustom ? '#059669' : '#D97706'};">${isCustom ? 'Tùy chỉnh riêng' : 'Mặc định theo vai trò'}</b>
+          </div>
+        </div>
+
+        <div style="display:flex; gap:6px; margin-bottom:10px; flex-wrap:wrap;">
+          <button type="button" class="sales-ghost-btn" onclick="document.querySelectorAll('.perm-tab-chk').forEach(c => c.checked = true)">Chọn tất cả</button>
+          <button type="button" class="sales-ghost-btn" onclick="document.querySelectorAll('.perm-tab-chk').forEach(c => c.checked = false)">Bỏ chọn hết</button>
+          <button type="button" class="sales-ghost-btn" onclick="resetUserTabPermissions('${target.uid || target.id}')" style="color:#D97706;">Về mặc định Role</button>
+        </div>
+
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; max-height:46vh; overflow-y:auto; padding:2px;">
+          ${ALL_TABS_META.map(t => {
+            const checked = activeTabs.includes(t.key) ? 'checked' : '';
+            return `
+              <label style="display:flex; align-items:center; gap:8px; padding:10px; border-radius:10px; border:1px solid var(--card-border); background:var(--card-bg); cursor:pointer; font-size:13px; font-weight:700;">
+                <input type="checkbox" class="perm-tab-chk" value="${t.key}" ${checked} style="width:18px; height:18px; margin:0; accent-color:var(--primary); -webkit-appearance:checkbox;">
+                <i class="fa-solid ${t.icon}" style="color:var(--primary); width:16px; text-align:center;"></i>
+                <span>${t.label}</span>
+              </label>
+            `;
+          }).join('')}
+        </div>
+
+        <button type="button" class="btn btn-green" style="width:100%; justify-content:center; padding:12px; margin-top:14px; font-size:14px; font-weight:800; border-radius:12px;" onclick="saveUserTabPermissions('${target.uid || target.id}')">
+          <i class="fa-solid fa-floppy-disk"></i> LƯU PHÂN QUYỀN TAB
+        </button>
+      </div>
+    </div>
+  `;
+  modalContainer.classList.remove('hidden');
+};
+
+window.saveUserTabPermissions = async function(uid) {
+  if (!window.isRootAdmin()) return alert("⛔ Không có quyền thực hiện!");
+  const selectedTabs = Array.from(document.querySelectorAll('.perm-tab-chk:checked')).map(el => el.value);
+  if (selectedTabs.length === 0) {
+    return alert("⚠️ Cần chọn ít nhất 1 tab để nhân viên có thể sử dụng app!");
+  }
+
+  try {
+    await updateDoc(doc(db, "users", String(uid)), {
+      allowedTabs: selectedTabs,
+      updatedAt: new Date().toISOString()
+    });
+    const idx = users.findIndex(u => u.uid === uid || u.id === uid);
+    if (idx > -1) users[idx].allowedTabs = selectedTabs;
+
+    document.getElementById('dynamicModalContainer').innerHTML = '';
+    document.getElementById('dynamicModalContainer').classList.add('hidden');
+    if (typeof playSystemSound === 'function') playSystemSound('success');
+    alert(`✅ Đã lưu phân quyền (${selectedTabs.length} tab)! Máy nhân viên sẽ tự cập nhật ngay.`);
+
+    const activePane = document.getElementById('tabPane_users');
+    if (activePane && currentTab === 'users') renderTabContent('users', activePane);
+  } catch (err) {
+    alert("⛔ Lỗi lưu phân quyền: " + err.message);
+  }
+};
+
+window.resetUserTabPermissions = async function(uid) {
+  if (!window.isRootAdmin()) return;
+  try {
+    await updateDoc(doc(db, "users", String(uid)), {
+      allowedTabs: null,
+      updatedAt: new Date().toISOString()
+    });
+    const idx = users.findIndex(u => u.uid === uid || u.id === uid);
+    if (idx > -1) users[idx].allowedTabs = null;
+
+    document.getElementById('dynamicModalContainer').innerHTML = '';
+    document.getElementById('dynamicModalContainer').classList.add('hidden');
+    alert("✅ Đã đưa tài khoản về danh sách tab mặc định theo Role!");
+
+    const activePane = document.getElementById('tabPane_users');
+    if (activePane && currentTab === 'users') renderTabContent('users', activePane);
+  } catch (err) {
+    alert("⛔ Lỗi đặt lại quyền: " + err.message);
+  }
+};
   window.deleteUserAccount = async function(uid, email, name) {
     // 1. Kiểm tra bảo mật
     if (!currentUser || currentUser.role !== 'admin') {
@@ -7430,7 +7587,10 @@ function attachListeners() {
   }
 }
 
-  window.switchTab = function(tabName) {
+ window.switchTab = function(tabName) {
+    if (!window.canUserAccessTab(tabName)) {
+      return alert("⛔ Tài khoản của bạn chưa được cấp quyền sử dụng tab này!");
+    }
     currentTab = tabName;
     localStorage.setItem('dms_last_active_tab', tabName);
     renderUI();
@@ -7497,14 +7657,12 @@ function attachListeners() {
     const isManager = currentUser.role === 'manager';
     const isViewer = currentUser.role === 'viewer';
     
-const isSalesRole = currentUser.role === 'sales';
-    const isAccountantRole = currentUser.role === 'accountant';
-    if (isViewer) {
-      currentTab = 'customers';
-    } else if (isAccountantRole && currentTab !== 'soGocBH') {
-      currentTab = 'soGocBH';
-   } else if (isSalesRole && ['routes', 'company', 'kpi', 'users', 'fleet'].includes(currentTab)) {
-      currentTab = 'sales';
+if (!window.canUserAccessTab(currentTab)) {
+      const firstAllowed = currentTabOrder.find(t => window.canUserAccessTab(t));
+      if (firstAllowed) {
+        currentTab = firstAllowed;
+        localStorage.setItem('dms_last_active_tab', currentTab);
+      }
     }
     renderUserProfileBar();
     renderTabBarOrder();
@@ -7536,22 +7694,18 @@ if ((currentTab === 'users' || currentTab === 'soGocBH') && users.length === 0 &
     const isSales = currentUser && currentUser.role === 'sales'; // Xác định tài khoản Sales
 
     const tabConfigMap = {
-      sales: { id: 'navSales', label: 'Bán Hàng', icon: 'fa-cart-shopping', defaultColor: '#F59E0B', perm: currentUser && currentUser.role !== 'accountant' && currentUser.role !== 'viewer' },
-      soGocBH: { id: 'navSoGocBH', label: 'Sổ Gốc BH', icon: 'fa-book', defaultColor: '#38A169', perm: currentUser && currentUser.role !== 'viewer' },
-      ctkm: { id: 'navCtkm', label: 'CTKM', icon: 'fa-gift', defaultColor: '#E11D48', perm: currentUser && currentUser.role !== 'accountant' && currentUser.role !== 'viewer' },
-       // Đã mở tab KH cho nhân viên Sales
-      customers: { id: 'navCustomers', label: 'KH', icon: 'fa-address-book', defaultColor: '#0D9488', perm: currentUser && currentUser.role !== 'accountant' },
-      
-      // Ẩn Hàng, Tuyến, Cty đối với Sales
-      productsAdmin: { id: 'navProductsAdmin', label: 'Hàng', icon: 'fa-boxes-stacked', defaultColor: '#3B82F6', perm: currentUser && currentUser.role !== 'accountant' && currentUser.role !== 'viewer' },
-      routes: { id: 'navRoutes', label: 'Tuyến', icon: 'fa-route', defaultColor: '#8B5CF6', perm: currentUser && currentUser.role !== 'accountant' && currentUser.role !== 'viewer' && !isSales },
-      company: { id: 'navCompany', label: 'Cty', icon: 'fa-building', defaultColor: '#DB2777', perm: currentUser && currentUser.role !== 'accountant' && currentUser.role !== 'viewer' && !isSales },
-      
-      gocSales: { id: 'navGocSales', label: 'Góc Sales', icon: 'fa-lightbulb', defaultColor: '#0EA5E9', perm: currentUser && (currentUser.role === 'admin' || currentUser.role === 'manager' || currentUser.role === 'sales') },
-      chiTieu: { id: 'navChiTieu', label: 'Chỉ Tiêu', icon: 'fa-crosshairs', defaultColor: '#E11D48', perm: currentUser && currentUser.role !== 'accountant' && currentUser.role !== 'viewer' },
-      kpi: { id: 'navKpi', label: 'Hiệu Suất', icon: 'fa-chart-pie', defaultColor: '#F43F5E', perm: currentUser && (currentUser.role === 'admin' || currentUser.role === 'manager') },
-      users: { id: 'navusers', label: 'NV', icon: 'fa-users', defaultColor: '#D97706', perm: currentUser && (currentUser.role === 'admin' || currentUser.role === 'manager') },
-      fleet: { id: 'navFleet', label: 'Đội Xe', icon: 'fa-truck-fast', defaultColor: '#0284C7', perm: currentUser && (currentUser.role === 'admin' || currentUser.role === 'manager') }
+      sales:         { id: 'navSales',         label: 'Bán Hàng',  icon: 'fa-cart-shopping', defaultColor: '#F59E0B', perm: window.canUserAccessTab('sales') },
+      soGocBH:       { id: 'navSoGocBH',       label: 'Sổ Gốc BH', icon: 'fa-book',          defaultColor: '#38A169', perm: window.canUserAccessTab('soGocBH') },
+      ctkm:          { id: 'navCtkm',          label: 'CTKM',      icon: 'fa-gift',          defaultColor: '#E11D48', perm: window.canUserAccessTab('ctkm') },
+      customers:     { id: 'navCustomers',     label: 'KH',        icon: 'fa-address-book',  defaultColor: '#0D9488', perm: window.canUserAccessTab('customers') },
+      productsAdmin: { id: 'navProductsAdmin', label: 'Hàng',      icon: 'fa-boxes-stacked', defaultColor: '#3B82F6', perm: window.canUserAccessTab('productsAdmin') },
+      routes:        { id: 'navRoutes',        label: 'Tuyến',     icon: 'fa-route',         defaultColor: '#8B5CF6', perm: window.canUserAccessTab('routes') },
+      company:       { id: 'navCompany',       label: 'Cty',       icon: 'fa-building',      defaultColor: '#DB2777', perm: window.canUserAccessTab('company') },
+      gocSales:      { id: 'navGocSales',      label: 'Góc Sales', icon: 'fa-lightbulb',     defaultColor: '#0EA5E9', perm: window.canUserAccessTab('gocSales') },
+      chiTieu:       { id: 'navChiTieu',       label: 'Chỉ Tiêu',  icon: 'fa-crosshairs',    defaultColor: '#E11D48', perm: window.canUserAccessTab('chiTieu') },
+      kpi:           { id: 'navKpi',           label: 'Hiệu Suất', icon: 'fa-chart-pie',     defaultColor: '#F43F5E', perm: window.canUserAccessTab('kpi') },
+      users:         { id: 'navusers',         label: 'NV',        icon: 'fa-users',         defaultColor: '#D97706', perm: window.canUserAccessTab('users') },
+      fleet:         { id: 'navFleet',         label: 'Đội Xe',    icon: 'fa-truck-fast',    defaultColor: '#0284C7', perm: window.canUserAccessTab('fleet') }
     };
 
     tabBar.innerHTML = currentTabOrder.map(tKey => {
@@ -8558,6 +8712,11 @@ else if (tab === 'users') {
                         </button>
                     `}
                     ${currentUser && currentUser.role === 'admin' ? `
+                       ${window.isRootAdmin() && !window.isRootAdmin(u) ? `
+  <button type="button" class="btn btn-blue" style="font-weight: 900; padding: 8px 12px; font-size: 12px; border-radius: 10px;" onclick="openUserTabPermissionsModal('${u.uid || u.id}')">
+    <i class="fa-solid fa-sliders"></i> Quyền Tab ${Array.isArray(u.allowedTabs) ? `(${u.allowedTabs.length})` : ''}
+  </button>
+` : ''}
                         <button class="btn btn-red" style="font-weight: 900; padding: 8px 12px; font-size: 12px; border-radius: 10px;" onclick="deleteUserAccount('${u.uid}', '${u.email}', '${u.name.replace(/'/g, "\\'")}')">
                             <i class="fa-solid fa-trash"></i> Xóa
                         </button>
