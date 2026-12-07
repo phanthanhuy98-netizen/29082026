@@ -17829,10 +17829,66 @@ async function loadProductImagesFromLocalCache() {
   });
 }
 
+// Tách Mã gốc chuẩn theo đúng cấu trúc file VatTu:
+// CHỈ cắt '/' và '+' ở cuối mã -> 11SG2/ & 11SG2+ cùng về "11SG2"; 20M1 & 20M1+ cùng về "20M1"
+// GIỮ NGUYÊN dấu '.' và '*' -> 4VN1+ (Dầu nành) không bao giờ nhầm sang 4VN1. (Hạt nêm)
+window.getProductImageKey = function(code) {
+  const raw = String(code || '').trim().toUpperCase();
+  if (!raw) return '';
+  const root = raw.replace(/[/+]+$/g, '') || raw;
+  return root.replace(/\//g, '_');
+};
+
+window._prodImgMapVer = 0;
+window._prodImgNameFallbackCache = { key: '', map: new Map() };
+
+function getNormalizedBaseProdName(name) {
+  let s = removeAccents(String(name || '')).toLowerCase();
+  // Gọt đuôi đơn vị như _Gói, _Chai, _Thùng ở cuối tên để so sánh chuẩn
+  s = s.replace(/[_\-\s]+(goi|chai|thung|hop|loc|cay|tui|lon|bich|binh)$/, '');
+  return s.replace(/\s+/g, ' ').trim();
+}
+
+function getProductImageNameFallbackMap() {
+  const cacheKey = `${window._prodImgMapVer}_${(products || []).length}`;
+  if (window._prodImgNameFallbackCache.key === cacheKey) {
+    return window._prodImgNameFallbackCache.map;
+  }
+
+  const map = new Map();
+  (products || []).forEach(p => {
+    const imgKey = window.getProductImageKey(p.code);
+    const thumb = window.productImagesMap.get(imgKey);
+    if (!thumb) return;
+    const compPrefix = String(p.code || '').trim().toUpperCase().slice(0, 2);
+    const baseName = getNormalizedBaseProdName(p.name);
+    if (compPrefix && baseName && baseName.length >= 6 && !baseName.includes('c/k') && !baseName.includes('c/khau')) {
+      map.set(`${compPrefix}|${baseName}`, { thumb, sourceKey: imgKey });
+    }
+  });
+
+  window._prodImgNameFallbackCache = { key: cacheKey, map };
+  return map;
+}
+
 window.getProductImage = function(code) {
   if (!code) return '';
-  const key = String(code).trim().toUpperCase();
-  return window.productImagesMap.get(key) || '';
+  const imgKey = window.getProductImageKey(code);
+
+  // Lớp 1: Khớp chuẩn theo Mã gốc (Thùng / Cây / Gói / Chai tự động dùng chung 1 ảnh)
+  const directThumb = window.productImagesMap.get(imgKey);
+  if (directThumb) return directThumb;
+
+  // Lớp 2: Dự phòng cho các mã đổi code cũ/mới cùng hãng + trùng tên gốc
+  const cleanCode = String(code).trim().toUpperCase();
+  const prodObj = products.find(p => String(p.code || '').trim().toUpperCase() === cleanCode);
+  if (prodObj && prodObj.name) {
+    const compPrefix = cleanCode.slice(0, 2);
+    const baseName = getNormalizedBaseProdName(prodObj.name);
+    const hit = getProductImageNameFallbackMap().get(`${compPrefix}|${baseName}`);
+    if (hit && hit.thumb) return hit.thumb;
+  }
+  return '';
 };
 
 // Đồng bộ ảnh sản phẩm gia tăng (siêu tiết kiệm Read)
@@ -17844,7 +17900,10 @@ window.syncProductImagesOptimized = async function(serverMeta = {}, forceCloud =
 
     if (forceCloud || (serverVer > 0 && cachedImgs.length === 0)) {
       const snap = await getDocs(collection(db, "productImages"));
-      cachedImgs = snap.docs.map(d => ({ ...d.data(), code: String(d.data().code || d.id).trim().toUpperCase() }));
+      cachedImgs = snap.docs.map(d => {
+        const data = d.data();
+        return { ...data, code: window.getProductImageKey(data.code || d.id) };
+      });
       await saveProductImagesToLocalCache(cachedImgs);
       localStorage.setItem("dms_last_sync_prod_imgs", new Date().toISOString());
     } else if (serverVer > localVer) {
@@ -17853,10 +17912,15 @@ window.syncProductImagesOptimized = async function(serverMeta = {}, forceCloud =
       const safeFrom = (!isNaN(ms) && ms > 1000000000000) ? new Date(ms - 5 * 60 * 1000).toISOString() : "2000-01-01T00:00:00.000Z";
       const snap = await getDocs(query(collection(db, "productImages"), where("updatedAt", ">", safeFrom)));
       if (!snap.empty) {
-        const imgMap = new Map(cachedImgs.map(i => [String(i.code).toUpperCase(), i]));
+        const imgMap = new Map();
+        cachedImgs.forEach(i => {
+          const k = window.getProductImageKey(i.code);
+          if (k) imgMap.set(k, { ...i, code: k });
+        });
         snap.docs.forEach(d => {
-          const item = { ...d.data(), code: String(d.data().code || d.id).trim().toUpperCase() };
-          imgMap.set(item.code, item);
+          const data = d.data();
+          const k = window.getProductImageKey(data.code || d.id);
+          if (k) imgMap.set(k, { ...data, code: k });
         });
         cachedImgs = Array.from(imgMap.values());
         await saveProductImagesToLocalCache(cachedImgs);
@@ -17868,22 +17932,25 @@ window.syncProductImagesOptimized = async function(serverMeta = {}, forceCloud =
 
     window.productImagesMap.clear();
     cachedImgs.forEach(item => {
-      if (item && item.code && item.thumb && !item.isDeleted) {
-        window.productImagesMap.set(String(item.code).trim().toUpperCase(), item.thumb);
+      const k = window.getProductImageKey(item?.code);
+      if (k && item.thumb && !item.isDeleted) {
+        window.productImagesMap.set(k, item.thumb);
       }
     });
+    window._prodImgMapVer++;
   } catch (e) {
     console.warn("Lỗi đồng bộ ảnh sản phẩm:", e);
   }
 };
 
-// Tải lên / thay đổi ảnh cho 1 mã sản phẩm
+// Tải lên / đổi ảnh cho sản phẩm (Tự động ăn chung cho cả Thùng / Cây / Gói / Chai cùng mã gốc)
 window.triggerUploadProductImage = function(prodCode) {
   if (!currentUser || (currentUser.role !== 'admin' && currentUser.role !== 'manager')) {
     return alert("⛔ Chỉ Admin hoặc Manager mới có quyền cập nhật ảnh sản phẩm!");
   }
   const cleanCode = String(prodCode || '').trim().toUpperCase();
-  if (!cleanCode) return;
+  const imgKey = window.getProductImageKey(cleanCode);
+  if (!imgKey) return;
 
   const fileInput = document.createElement('input');
   fileInput.type = 'file';
@@ -17895,7 +17962,8 @@ window.triggerUploadProductImage = function(prodCode) {
       const compressed = await window.compressImageToBase64(file, 360, 0.65);
       const nowIso = new Date().toISOString();
       const payload = {
-        code: cleanCode,
+        code: imgKey,
+        sampleCode: cleanCode,
         thumb: compressed.dataUrl,
         sizeKB: Number(compressed.sizeKB),
         isDeleted: false,
@@ -17903,24 +17971,37 @@ window.triggerUploadProductImage = function(prodCode) {
         updatedAt: nowIso
       };
 
-      await setDoc(doc(db, "productImages", cleanCode), payload, { merge: true });
+      await setDoc(doc(db, "productImages", imgKey), payload, { merge: true });
 
       const newVer = Date.now();
       localStorage.setItem("productImagesVersion", newVer);
       localStorage.setItem("dms_last_sync_prod_imgs", nowIso);
       await setDoc(doc(db, "systemMeta", "version"), { productImagesVersion: newVer }, { merge: true });
 
-      window.productImagesMap.set(cleanCode, compressed.dataUrl);
-      const cached = await loadProductImagesFromLocalCache();
-      const idx = cached.findIndex(x => String(x.code).toUpperCase() === cleanCode);
-      if (idx > -1) cached[idx] = payload;
-      else cached.push(payload);
+      window.productImagesMap.set(imgKey, compressed.dataUrl);
+      window._prodImgMapVer++;
+
+      const cached = (await loadProductImagesFromLocalCache())
+        .filter(x => window.getProductImageKey(x.code) !== imgKey);
+      cached.push(payload);
       await saveProductImagesToLocalCache(cached);
 
-     if (typeof window.renderTabProdImgFilterBar === 'function') window.renderTabProdImgFilterBar();
+      // Đếm số mã ĐVT (Thùng / Cây / Gói / Chai) được tự động gắn chung ảnh này
+      const prodObj = products.find(p => String(p.code || '').trim().toUpperCase() === cleanCode);
+      const compPrefix = cleanCode.slice(0, 2);
+      const baseName = prodObj ? getNormalizedBaseProdName(prodObj.name) : '';
+      const matchedCodes = products
+        .filter(p => {
+          const pKey = window.getProductImageKey(p.code);
+          if (pKey === imgKey) return true;
+          return baseName && baseName.length >= 6 && String(p.code || '').trim().toUpperCase().slice(0, 2) === compPrefix && getNormalizedBaseProdName(p.name) === baseName;
+        })
+        .map(p => p.code);
+
+      if (typeof window.renderTabProdImgFilterBar === 'function') window.renderTabProdImgFilterBar();
       if (typeof filterTabProducts === 'function') filterTabProducts();
       if (typeof playSystemSound === 'function') playSystemSound('success');
-      alert(`✅ Đã lưu ảnh mã [${cleanCode}] siêu nhẹ (${compressed.sizeKB} KB)!`);
+      alert(`✅ Đã lưu ảnh [${imgKey}] (${compressed.sizeKB} KB)!\nTự động áp dụng cho ${matchedCodes.length} mã: ${matchedCodes.join(', ')}`);
     } catch (err) {
       alert("⛔ Lỗi lưu ảnh sản phẩm: " + err.message);
     }
@@ -17931,31 +18012,47 @@ window.triggerUploadProductImage = function(prodCode) {
 window.deleteProductImage = async function(prodCode) {
   if (!currentUser || (currentUser.role !== 'admin' && currentUser.role !== 'manager')) return;
   const cleanCode = String(prodCode || '').trim().toUpperCase();
+  const imgKey = window.getProductImageKey(cleanCode);
+  if (!imgKey) return;
+
+  const keysToDelete = new Set([imgKey]);
+  const prodObj = products.find(p => String(p.code || '').trim().toUpperCase() === cleanCode);
+  if (prodObj && prodObj.name) {
+    const hit = getProductImageNameFallbackMap().get(`${cleanCode.slice(0, 2)}|${getNormalizedBaseProdName(prodObj.name)}`);
+    if (hit && hit.sourceKey) keysToDelete.add(hit.sourceKey);
+  }
+
   const ok = await window.showCustomConfirm(
     "Xóa Ảnh Sản Phẩm",
-    `Bạn có chắc muốn gỡ ảnh của mã hàng [${cleanCode}] không?`,
+    `Bạn có chắc muốn gỡ ảnh của sản phẩm [${imgKey}] (áp dụng cho cả mã Thùng / Cây / Gói liên quan) không?`,
     "fa-trash", "Xóa ảnh", "Hủy"
   );
   if (!ok) return;
 
   try {
     const nowIso = new Date().toISOString();
-    await setDoc(doc(db, "productImages", cleanCode), {
-      code: cleanCode, thumb: "", isDeleted: true, updatedAt: nowIso
-    }, { merge: true });
+    const batch = writeBatch(db);
+    keysToDelete.forEach(k => {
+      batch.set(doc(db, "productImages", k), {
+        code: k, thumb: "", isDeleted: true, updatedAt: nowIso
+      }, { merge: true });
+      window.productImagesMap.delete(k);
+    });
+    await batch.commit();
 
     const newVer = Date.now();
     localStorage.setItem("productImagesVersion", newVer);
     localStorage.setItem("dms_last_sync_prod_imgs", nowIso);
     await setDoc(doc(db, "systemMeta", "version"), { productImagesVersion: newVer }, { merge: true });
 
-    window.productImagesMap.delete(cleanCode);
-    const cached = (await loadProductImagesFromLocalCache()).filter(x => String(x.code).toUpperCase() !== cleanCode);
+    window._prodImgMapVer++;
+    const cached = (await loadProductImagesFromLocalCache())
+      .filter(x => !keysToDelete.has(window.getProductImageKey(x.code)));
     await saveProductImagesToLocalCache(cached);
 
     if (typeof window.renderTabProdImgFilterBar === 'function') window.renderTabProdImgFilterBar();
-      if (typeof filterTabProducts === 'function') filterTabProducts();
-    alert(`✅ Đã xóa ảnh của mã [${cleanCode}]!`);
+    if (typeof filterTabProducts === 'function') filterTabProducts();
+    alert(`✅ Đã xóa sạch ảnh của sản phẩm [${imgKey}]!`);
   } catch (err) {
     alert("⛔ Lỗi xóa ảnh: " + err.message);
   }
