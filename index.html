@@ -8068,9 +8068,10 @@ ${activeVisitedStore ? `
         <div class="tab-header-actions">
           <h2 style="font-weight:800;"><i class="fa-solid fa-boxes-stacked" style="color:var(--primary);"></i> Danh Mục Vật Tư (${products.length})</h2>
           <div class="excel-group-btns">
-            ${!isSales && !isViewer ? `
+           ${!isSales && !isViewer ? `
               <button class="btn btn-green btn-sm" onclick="exportProductsExcel()"><i class="fa-solid fa-file-excel"></i> Xuất Excel</button>
               <label class="btn btn-green btn-sm" style="cursor:pointer;margin:0;"><i class="fa-solid fa-file-arrow-up"></i> Tải Excel <input type="file" accept=".xlsx, .csv" onchange="importProductsExcel(event)" style="display:none;"></label>
+              <button type="button" class="btn btn-purple btn-sm" onclick="openBulkUploadProductImagesModal()" style="font-weight:800;"><i class="fa-solid fa-images"></i> Tải ảnh hàng loạt</button>
             ` : ''}
             ${currentUser && currentUser.role === 'admin' ? `
               <button class="btn btn-red btn-sm" onclick="deleteAllAndImportProductsExcel(event)"><i class="fa-solid fa-triangle-exclamation"></i> Xóa & Tải Mới Hàng</button>
@@ -17722,9 +17723,8 @@ window.addNewCompany = async function() {
 // MODULE 1: MÃ HÓA ẢNH SIÊU NHẸ (WEBP/JPEG BASE64) & ẢNH SẢN PHẨM
 // =========================================================================
 window.productImagesMap = new Map();
-
-// Hàm nén & mã hóa ảnh sang chuỗi Base64 siêu nhẹ (tự fallback JPEG nếu Safari cũ không hỗ trợ WebP)
-window.compressImageToBase64 = function(file, maxDimension = 360, quality = 0.65) {
+// Hàm nén & mã hóa ảnh sang chuỗi Base64 siêu nhẹ (tự đóng dấu Watermark nếu có)
+window.compressImageToBase64 = function(file, maxDimension = 360, quality = 0.65, watermarkText = '') {
   return new Promise((resolve, reject) => {
     if (!file || !file.type.startsWith('image/')) {
       return reject(new Error("Vui lòng chọn đúng định dạng tệp hình ảnh!"));
@@ -17753,12 +17753,25 @@ window.compressImageToBase64 = function(file, maxDimension = 360, quality = 0.65
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
+        // Đóng dấu Watermark Biển số + Ngày giờ ở góc dưới ảnh (chống dùng ảnh cũ đối phó)
+        if (watermarkText) {
+          const fontSize = Math.max(11, Math.round(canvas.width * 0.028));
+          const barH = Math.round(fontSize * 1.9);
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.68)';
+          ctx.fillRect(0, canvas.height - barH, canvas.width, barH);
+
+          ctx.font = `700 ${fontSize}px sans-serif`;
+          ctx.fillStyle = '#FDE047';
+          ctx.textBaseline = 'middle';
+          ctx.textAlign = 'right';
+          ctx.fillText(watermarkText, canvas.width - 10, canvas.height - Math.round(barH / 2));
+        }
+
         let dataUrl = canvas.toDataURL('image/webp', quality);
         if (!dataUrl || !dataUrl.startsWith('data:image/webp')) {
           dataUrl = canvas.toDataURL('image/jpeg', quality);
         }
 
-        // Nếu vẫn lớn hơn ~60KB thì giảm nhẹ chất lượng thêm 1 nấc
         if (dataUrl.length > 110000) {
           const fallbackMime = dataUrl.startsWith('data:image/webp') ? 'image/webp' : 'image/jpeg';
           dataUrl = canvas.toDataURL(fallbackMime, Math.max(0.42, quality - 0.18));
@@ -18775,6 +18788,7 @@ window.openFleetCheckModal = function(vehicleId, editLogId = null) {
   const isForklift = v.type === 'forklift';
   const unit = v.meterUnit || (isForklift ? 'giờ' : 'km');
   const template = FLEET_CHECKLIST_TEMPLATES[v.type] || FLEET_CHECKLIST_TEMPLATES.truck;
+  window._currentFleetCheckPlate = v.plateNumber || '';
 
   window._tempCheckPhotos = editLog && Array.isArray(editLog.photos)
     ? editLog.photos.map(url => ({ dataUrl: url, sizeKB: ((url.length * 3) / 4 / 1024).toFixed(1) }))
@@ -18871,14 +18885,25 @@ window.openFleetCheckModal = function(vehicleId, editLogId = null) {
               <input type="checkbox" id="fcResetMaintMeter" style="width:18px; height:18px; margin:0; -webkit-appearance:checkbox; appearance:auto;">
               Đặt lại mốc bảo dưỡng định kỳ từ số ${unit} này
             </label>
-            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
               <div>
                 <label style="font-size:11px; font-weight:800; color:var(--text-muted);">Hẹn bảo trì kế tiếp (nếu đổi)</label>
                 <input type="date" id="fcNextMaintDate" value="${v.nextMaintDate || ''}" style="margin:3px 0 0; padding:7px; font-size:12.5px;">
+                <div style="display:flex; gap:4px; flex-wrap:wrap; margin-top:5px;">
+                  <button type="button" class="sales-ghost-btn" onclick="applyQuickFleetDate('fcNextMaintDate', 7, 0)" style="padding:3px 7px; font-size:11px;">+7 ngày</button>
+                  <button type="button" class="sales-ghost-btn" onclick="applyQuickFleetDate('fcNextMaintDate', 14, 0)" style="padding:3px 7px; font-size:11px;">+14 ngày</button>
+                  <button type="button" class="sales-ghost-btn" onclick="applyQuickFleetDate('fcNextMaintDate', 0, 1)" style="padding:3px 7px; font-size:11px;">+1 tháng</button>
+                  <button type="button" class="sales-ghost-btn" onclick="applyQuickFleetDate('fcNextMaintDate', 0, 3)" style="padding:3px 7px; font-size:11px;">+3 tháng</button>
+                </div>
               </div>
               <div>
                 <label style="font-size:11px; font-weight:800; color:var(--text-muted);">Hạn ${isForklift?'Kiểm định':'Đăng kiểm'} mới (nếu gia hạn)</label>
                 <input type="date" id="fcNewInsp" value="${v.inspectionExpiry || ''}" style="margin:3px 0 0; padding:7px; font-size:12.5px;">
+                <div style="display:flex; gap:4px; flex-wrap:wrap; margin-top:5px;">
+                  <button type="button" class="sales-ghost-btn" onclick="applyQuickFleetDate('fcNewInsp', 0, 6)" style="padding:3px 7px; font-size:11px;">+6 tháng</button>
+                  <button type="button" class="sales-ghost-btn" onclick="applyQuickFleetDate('fcNewInsp', 0, 12)" style="padding:3px 7px; font-size:11px;">+1 năm</button>
+                  <button type="button" class="sales-ghost-btn" onclick="applyQuickFleetDate('fcNewInsp', 0, 24)" style="padding:3px 7px; font-size:11px;">+2 năm</button>
+                </div>
               </div>
             </div>
           </div>
@@ -18932,9 +18957,28 @@ window.setFleetCheckItem = function(key, val) {
   });
 };
 
+window.applyQuickFleetDate = function(targetInputId, addDays = 0, addMonths = 0) {
+  const inp = document.getElementById(targetInputId);
+  if (!inp) return;
+  const baseStr = document.getElementById('fcDate')?.value || window.getVnTodayAndMonth().todayStr;
+  const p = baseStr.split('-');
+  if (p.length !== 3) return;
+  const dt = new Date(Date.UTC(Number(p[0]), Number(p[1]) - 1 + Number(addMonths), Number(p[2]) + Number(addDays)));
+  const y = dt.getUTCFullYear();
+  const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(dt.getUTCDate()).padStart(2, '0');
+  inp.value = `${y}-${m}-${d}`;
+  if (typeof triggerHaptic === 'function') triggerHaptic(15);
+};
+
 window.handleFleetCheckPhotosPick = async function(ev) {
   const files = Array.from(ev.target.files || []);
   if (files.length === 0) return;
+
+  const vnNow = new Date(Date.now() + 7 * 3600000);
+  const stampTime = `${String(vnNow.getUTCDate()).padStart(2, '0')}/${String(vnNow.getUTCMonth() + 1).padStart(2, '0')}/${vnNow.getUTCFullYear()} ${String(vnNow.getUTCHours()).padStart(2, '0')}:${String(vnNow.getUTCMinutes()).padStart(2, '0')}`;
+  const plate = window._currentFleetCheckPlate || 'XE-CTY';
+  const wmText = `${plate} • ${stampTime}`;
 
   for (const file of files) {
     if (window._tempCheckPhotos.length >= 3) {
@@ -18942,7 +18986,7 @@ window.handleFleetCheckPhotosPick = async function(ev) {
       break;
     }
     try {
-      const res = await window.compressImageToBase64(file, 640, 0.6);
+      const res = await window.compressImageToBase64(file, 640, 0.6, wmText);
       window._tempCheckPhotos.push({ dataUrl: res.dataUrl, sizeKB: res.sizeKB });
     } catch (e) {}
   }
@@ -19356,6 +19400,232 @@ window.executeCleanupOldFleetPhotos = async function() {
   } catch (err) {
     if (execBtn) { execBtn.disabled = false; execBtn.innerHTML = '<i class="fa-solid fa-trash-can"></i> DỌN SẠCH ẢNH CŨ'; }
     alert("⛔ Lỗi khi dọn ảnh: " + err.message);
+  }
+};
+  // =========================================================================
+// CÔNG CỤ TẢI ẢNH SẢN PHẨM HÀNG LOẠT THEO TÊN FILE (BULK UPLOAD)
+// =========================================================================
+window._bulkProdImgQueue = [];
+
+window.openBulkUploadProductImagesModal = function() {
+  if (!currentUser || (currentUser.role !== 'admin' && currentUser.role !== 'manager')) {
+    return alert("⛔ Chỉ Admin hoặc Manager mới có quyền tải ảnh sản phẩm!");
+  }
+  window._bulkProdImgQueue = [];
+  const modalContainer = document.getElementById('dynamicModalContainer');
+  if (!modalContainer) return;
+
+  modalContainer.innerHTML = `
+    <div class="modal" style="display:flex; z-index:999999;" onclick="if(event.target === this) closeBulkProdImgModal()">
+      <div class="modal-content fullscreen-modal" style="max-width:660px; padding:16px !important;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; border-bottom:1px solid var(--card-border); padding-bottom:10px; flex-shrink:0;">
+          <h3 style="font-size:16px; font-weight:900; color:#7C3AED; margin:0;">
+            <i class="fa-solid fa-images"></i> Tải Ảnh Sản Phẩm Hàng Loạt
+          </h3>
+          <button type="button" class="sales-ghost-btn" onclick="closeBulkProdImgModal()">✖ Đóng</button>
+        </div>
+
+        <div style="background:rgba(124,58,237,0.06); border:1px dashed rgba(124,58,237,0.35); border-radius:12px; padding:12px; margin-bottom:10px; flex-shrink:0;">
+          <div style="font-size:13px; font-weight:800; color:var(--text-main); margin-bottom:4px;">
+            Quy tắc đặt tên file ảnh trước khi chọn:
+          </div>
+          <div style="font-size:12px; color:var(--text-muted); line-height:1.45;">
+            Đặt tên ảnh trùng với <b>Mã sản phẩm</b> hoặc <b>Mã gốc</b> (không cần dấu <code style="color:var(--rose);">/</code> hay <code style="color:var(--rose);">+</code>, VD: <b>11SG2.jpg</b>, <b>11SGB.png</b>, <b>20M1.webp</b>).<br>
+            Hệ thống tự nhận diện, nén chuẩn <b>600px</b> siêu nhẹ và áp dụng chung cho cả Thùng / Cây / Gói.
+          </div>
+          <div style="margin-top:10px;">
+            <label class="btn btn-purple" style="width:100%; justify-content:center; padding:11px; font-size:13.5px; font-weight:900; border-radius:10px; cursor:pointer; margin:0;">
+              <i class="fa-solid fa-folder-open"></i> CHỌN NHIỀU FILE ẢNH TỪ MÁY
+              <input type="file" accept="image/*" multiple style="display:none;" onchange="handleBulkProductImagesSelect(event)">
+            </label>
+          </div>
+        </div>
+
+        <div id="bulkProdImgSummaryBar" style="font-size:12.5px; font-weight:800; color:var(--text-muted); margin-bottom:8px; flex-shrink:0;"></div>
+
+        <div id="bulkProdImgPreviewList" style="flex:1; overflow-y:auto; display:flex; flex-direction:column; gap:8px; padding-right:2px;">
+          <div style="text-align:center; padding:36px 16px; color:var(--text-muted); font-size:13px;">
+            Chưa chọn tệp ảnh nào. Bạn có thể chọn cùng lúc 20–100 tấm ảnh.
+          </div>
+        </div>
+
+        <div style="padding-top:10px; border-top:1px solid var(--card-border); margin-top:10px; flex-shrink:0;">
+          <button type="button" id="btnExecBulkProdImgs" class="btn btn-green" disabled onclick="executeBulkProductImagesUpload()" style="width:100%; justify-content:center; padding:13px; font-size:14px; font-weight:900; border-radius:11px; opacity:0.5;">
+            <i class="fa-solid fa-cloud-arrow-up"></i> LƯU ẢNH ĐÃ KHỚP LÊN HỆ THỐNG
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+  modalContainer.classList.remove('hidden');
+};
+
+window.closeBulkProdImgModal = function() {
+  (window._bulkProdImgQueue || []).forEach(item => {
+    if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+  });
+  window._bulkProdImgQueue = [];
+  const mc = document.getElementById('dynamicModalContainer');
+  if (mc) { mc.innerHTML = ''; mc.classList.add('hidden'); }
+};
+
+window.handleBulkProductImagesSelect = function(ev) {
+  const files = Array.from(ev.target.files || []);
+  if (files.length === 0) return;
+
+  (window._bulkProdImgQueue || []).forEach(item => {
+    if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+  });
+
+  // Lập từ điển tra nhanh Mã gốc -> Thông tin sản phẩm
+  const rootLookup = new Map();
+  (products || []).forEach(p => {
+    const rKey = window.getProductImageKey(p.code);
+    if (!rKey) return;
+    if (!rootLookup.has(rKey)) {
+      rootLookup.set(rKey, { rootKey: rKey, name: p.name || '', codes: [] });
+    }
+    rootLookup.get(rKey).codes.push(p.code);
+  });
+
+  window._bulkProdImgQueue = files.map((file, idx) => {
+    const rawNoExt = file.name.replace(/\.[^/.]+$/, '').trim().replace(/[_]+$/g, '');
+    const rKey = window.getProductImageKey(rawNoExt);
+    const matched = rKey ? rootLookup.get(rKey) : null;
+    return {
+      idx,
+      file,
+      fileName: file.name,
+      rootKey: rKey,
+      matched,
+      checked: Boolean(matched),
+      previewUrl: URL.createObjectURL(file)
+    };
+  });
+
+  ev.target.value = '';
+  window.renderBulkProdImgQueue();
+};
+
+window.toggleBulkProdImgItem = function(idx, checked) {
+  const item = window._bulkProdImgQueue.find(x => x.idx === idx);
+  if (item) item.checked = checked;
+  window.updateBulkProdImgActionBtn();
+};
+
+window.updateBulkProdImgActionBtn = function() {
+  const checkedCount = (window._bulkProdImgQueue || []).filter(x => x.checked && x.matched).length;
+  const btn = document.getElementById('btnExecBulkProdImgs');
+  if (!btn) return;
+  btn.disabled = checkedCount === 0;
+  btn.style.opacity = checkedCount > 0 ? '1' : '0.5';
+  btn.innerHTML = `<i class="fa-solid fa-cloud-arrow-up"></i> LƯU ${checkedCount} ẢNH ĐÃ KHỚP LÊN HỆ THỐNG`;
+};
+
+window.renderBulkProdImgQueue = function() {
+  const listEl = document.getElementById('bulkProdImgPreviewList');
+  const sumEl = document.getElementById('bulkProdImgSummaryBar');
+  if (!listEl) return;
+
+  const qList = window._bulkProdImgQueue || [];
+  const matchedList = qList.filter(x => x.matched);
+  const unmatchedList = qList.filter(x => !x.matched);
+
+  if (sumEl) {
+    sumEl.innerHTML = `Đã chọn <b>${qList.length}</b> tệp • <span style="color:#059669;">Khớp đúng: <b>${matchedList.length}</b></span> • <span style="color:#E11D48;">Sai tên mã: <b>${unmatchedList.length}</b></span>`;
+  }
+
+  let html = '';
+  if (unmatchedList.length > 0) {
+    html += `
+      <div style="background:rgba(225,29,72,0.07); border:1px dashed rgba(225,29,72,0.35); border-radius:10px; padding:10px; font-size:12px; color:#BE123C;">
+        <b><i class="fa-solid fa-triangle-exclamation"></i> ${unmatchedList.length} tệp không khớp mã hàng trong kho (sẽ bỏ qua):</b><br>
+        <span style="color:var(--text-muted);">${unmatchedList.map(u => u.fileName).join(', ')}</span>
+      </div>
+    `;
+  }
+
+  html += matchedList.map(item => {
+    const m = item.matched;
+    const hasOld = Boolean(window.productImagesMap.get(m.rootKey));
+    return `
+      <label style="display:flex; align-items:center; gap:10px; background:var(--card-bg); border:1px solid var(--card-border); border-radius:10px; padding:8px 10px; cursor:pointer;">
+        <input type="checkbox" ${item.checked ? 'checked' : ''} onchange="toggleBulkProdImgItem(${item.idx}, this.checked)" style="width:18px; height:18px; margin:0; -webkit-appearance:checkbox; appearance:auto; flex-shrink:0;">
+        <img src="${item.previewUrl}" style="width:48px; height:48px; border-radius:8px; object-fit:cover; border:1px solid var(--card-border); flex-shrink:0;">
+        <div style="flex:1; min-width:0;">
+          <div style="font-size:12.5px; font-weight:800; color:var(--text-main); line-height:1.3;">
+            <span style="color:var(--primary);">[${m.rootKey}]</span> ${m.name}
+          </div>
+          <div style="font-size:11px; color:var(--text-muted); margin-top:2px;">
+            Tệp: <b>${item.fileName}</b> • Áp dụng cho: <b style="color:#059669;">${m.codes.join(', ')}</b> ${hasOld ? '• <span style="color:#D97706;">(Sẽ ghi đè ảnh cũ)</span>' : ''}
+          </div>
+        </div>
+      </label>
+    `;
+  }).join('');
+
+  listEl.innerHTML = html || `<div style="text-align:center; padding:24px; color:var(--text-muted);">Không có tệp hợp lệ.</div>`;
+  window.updateBulkProdImgActionBtn();
+};
+
+window.executeBulkProductImagesUpload = async function() {
+  const targets = (window._bulkProdImgQueue || []).filter(x => x.checked && x.matched);
+  if (targets.length === 0) return;
+
+  const btn = document.getElementById('btnExecBulkProdImgs');
+  if (btn) btn.disabled = true;
+
+  try {
+    const nowIso = new Date().toISOString();
+    const compressedPayloads = [];
+
+    for (let i = 0; i < targets.length; i++) {
+      if (btn) btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Đang nén ảnh ${i + 1}/${targets.length}...`;
+      const item = targets[i];
+      const comp = await window.compressImageToBase64(item.file, 600, 0.72);
+      compressedPayloads.push({
+        code: item.matched.rootKey,
+        sampleCode: item.matched.codes[0] || item.matched.rootKey,
+        thumb: comp.dataUrl,
+        sizeKB: Number(comp.sizeKB),
+        isDeleted: false,
+        updatedBy: currentUser?.code || '',
+        updatedAt: nowIso
+      });
+    }
+
+    if (btn) btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Đang đồng bộ lên máy chủ...`;
+
+    for (let i = 0; i < compressedPayloads.length; i += 400) {
+      const chunk = compressedPayloads.slice(i, i + 400);
+      const batch = writeBatch(db);
+      chunk.forEach(p => {
+        batch.set(doc(db, "productImages", p.code), p, { merge: true });
+      });
+      await batch.commit();
+    }
+
+    const newVer = Date.now();
+    localStorage.setItem("productImagesVersion", newVer);
+    localStorage.setItem("dms_last_sync_prod_imgs", nowIso);
+    await setDoc(doc(db, "systemMeta", "version"), { productImagesVersion: newVer }, { merge: true });
+
+    compressedPayloads.forEach(p => window.productImagesMap.set(p.code, p.thumb));
+    window._prodImgMapVer++;
+
+    const cached = await loadProductImagesFromLocalCache();
+    const cacheMap = new Map(cached.map(x => [window.getProductImageKey(x.code), x]));
+    compressedPayloads.forEach(p => cacheMap.set(p.code, p));
+    await saveProductImagesToLocalCache(Array.from(cacheMap.values()));
+
+    closeBulkProdImgModal();
+    if (typeof window.renderTabProdImgFilterBar === 'function') window.renderTabProdImgFilterBar();
+    if (typeof filterTabProducts === 'function') filterTabProducts();
+    if (typeof playSystemSound === 'function') playSystemSound('success');
+    alert(`✅ Đã tải lên & đồng bộ thành công ${compressedPayloads.length} bộ ảnh sản phẩm!`);
+  } catch (err) {
+    if (btn) { btn.disabled = false; window.updateBulkProdImgActionBtn(); }
+    alert("⛔ Lỗi tải ảnh hàng loạt: " + err.message);
   }
 };
 </script>
