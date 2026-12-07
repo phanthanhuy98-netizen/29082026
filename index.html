@@ -18275,7 +18275,7 @@ window.renderFleetTab = async function(container) {
       <h2 style="font-size:17px; font-weight:900; display:flex; align-items:center; gap:8px;">
         <i class="fa-solid fa-truck-fast" style="color:#0284C7;"></i> Quản Lý & Bảo Trì Đội Xe
       </h2>
-      <div class="excel-group-btns">
+     <div class="excel-group-btns">
         <button id="btnRefreshFleet" type="button" class="sales-ghost-btn" onclick="reloadFleetDataManually()" title="Làm mới dữ liệu đội xe & nhật ký bảo trì">
           <i class="fa-solid fa-rotate" style="color:var(--primary);"></i> Làm mới
         </button>
@@ -18316,7 +18316,29 @@ window.renderFleetTab = async function(container) {
 
     <div id="fleetCardsContainer" style="display:grid; grid-template-columns:repeat(auto-fill, minmax(min(100%, 420px), 1fr)); gap:12px; align-items:start;"></div>
   `;
-
+window.reloadFleetDataManually = async function() {
+  const btn = document.getElementById('btnRefreshFleet');
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin" style="color:var(--primary);"></i> Đang tải...';
+  }
+  try {
+    await window.loadFleetData(true, true);
+    const pane = document.getElementById('tabPane_fleet');
+    if (pane) await window.renderFleetTab(pane);
+    if (typeof triggerHaptic === 'function') triggerHaptic(20);
+    if (typeof playSystemSound === 'function') playSystemSound('success');
+    alert(`✅ Đã đồng bộ mới nhất ${window.fleetVehicles.length} xe & ${window.fleetLogs.length} phiếu bảo trì!`);
+  } catch (err) {
+    alert("⛔ Lỗi làm mới đội xe: " + err.message);
+  } finally {
+    const freshBtn = document.getElementById('btnRefreshFleet');
+    if (freshBtn) {
+      freshBtn.disabled = false;
+      freshBtn.innerHTML = '<i class="fa-solid fa-rotate" style="color:var(--primary);"></i> Làm mới';
+    }
+  }
+};
   window.renderFleetCardsOnly();
 };
 window.reloadFleetDataManually = async function() {
@@ -19083,8 +19105,14 @@ window.saveFleetCheckLog = async function(e, vehicleId, editLogId = '') {
     updatedAt: nowIso
   };
 
+const otherLogs = (window.fleetLogs || []).filter(l => l.vehicleId === v.id && l.id !== logId);
+  const maxOtherMeter = otherLogs.reduce((m, l) => Math.max(m, Number(l.meterReading || 0)), 0);
+  const resolvedMeter = isEdit
+    ? Math.max(maxOtherMeter, newMeter)
+    : Math.max(Number(v.currentMeter || 0), newMeter);
+
   const vehiclePatch = {
-    currentMeter: Math.max(Number(v.currentMeter || 0), newMeter),
+    currentMeter: resolvedMeter,
     nextMaintDate: newNextMaintDate,
     inspectionExpiry: newInspDate,
     updatedAt: nowIso
@@ -19209,6 +19237,7 @@ window.deleteFleetLogItem = async function(logId, vehicleId) {
   try {
     await updateDoc(doc(db, "fleetLogs", logId), { isDeleted: true });
     window.fleetLogs = window.fleetLogs.filter(l => l.id !== logId);
+    if (typeof window.recalculateFleetAlertBadge === 'function') window.recalculateFleetAlertBadge();
     openVehicleHistoryModal(vehicleId);
     window.renderFleetCardsOnly();
   } catch (err) {
