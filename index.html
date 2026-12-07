@@ -17759,7 +17759,7 @@ window.compressImageToBase64 = function(file, maxDimension = 360, quality = 0.65
         }
 
         // Nếu vẫn lớn hơn ~60KB thì giảm nhẹ chất lượng thêm 1 nấc
-        if (dataUrl.length > 80000) {
+        if (dataUrl.length > 110000) {
           const fallbackMime = dataUrl.startsWith('data:image/webp') ? 'image/webp' : 'image/jpeg';
           dataUrl = canvas.toDataURL(fallbackMime, Math.max(0.42, quality - 0.18));
         }
@@ -17773,7 +17773,7 @@ window.compressImageToBase64 = function(file, maxDimension = 360, quality = 0.65
   });
 };
 
-// Xem phóng to ảnh toàn màn hình
+// Xem phóng to ảnh toàn màn hình (Tự cân cỡ to rõ trên cả điện thoại và máy tính)
 window.openImageLightbox = function(imgSrc, title = 'Hình ảnh chi tiết') {
   if (!imgSrc) return;
   let lb = document.getElementById('dmsImageLightbox');
@@ -17783,11 +17783,11 @@ window.openImageLightbox = function(imgSrc, title = 'Hình ảnh chi tiết') {
     document.body.appendChild(lb);
   }
   lb.innerHTML = `
-    <div onclick="closeImageLightbox()" style="position:fixed; inset:0; background:rgba(0,0,0,0.88); z-index:99999999; display:flex; flex-direction:column; justify-content:center; align-items:center; padding:16px; backdrop-filter:blur(6px);">
-      <div onclick="event.stopPropagation()" style="max-width:95vw; max-height:85vh; display:flex; flex-direction:column; align-items:center; gap:10px;">
-        <div style="color:#fff; font-weight:800; font-size:14px; text-align:center; max-width:90vw; word-break:break-word;">${title}</div>
-        <img src="${imgSrc}" style="max-width:92vw; max-height:74vh; border-radius:14px; border:2px solid rgba(255,255,255,0.2); box-shadow:0 20px 60px rgba(0,0,0,0.6); object-fit:contain; background:#fff;">
-        <button type="button" class="btn btn-red" onclick="closeImageLightbox()" style="padding:10px 24px; border-radius:999px; font-weight:800;">
+    <div onclick="closeImageLightbox()" style="position:fixed; inset:0; background:rgba(0,0,0,0.9); z-index:99999999; display:flex; flex-direction:column; justify-content:center; align-items:center; padding:14px; backdrop-filter:blur(6px);">
+      <div onclick="event.stopPropagation()" style="width:min(94vw, 680px); max-height:92vh; display:flex; flex-direction:column; align-items:center; gap:12px;">
+        <div style="color:#fff; font-weight:800; font-size:15px; text-align:center; width:100%; word-break:break-word; line-height:1.35;">${title}</div>
+        <img src="${imgSrc}" style="width:min(90vw, 600px); max-height:76vh; height:auto; border-radius:14px; border:2px solid rgba(255,255,255,0.22); box-shadow:0 20px 60px rgba(0,0,0,0.65); object-fit:contain; background:#fff;">
+        <button type="button" class="btn btn-red" onclick="closeImageLightbox()" style="padding:10px 28px; border-radius:999px; font-weight:800; font-size:14px;">
           <i class="fa-solid fa-xmark"></i> Đóng ảnh
         </button>
       </div>
@@ -17840,55 +17840,65 @@ window.getProductImageKey = function(code) {
 };
 
 window._prodImgMapVer = 0;
-window._prodImgNameFallbackCache = { key: '', map: new Map() };
+window._prodImgLookupCache = { key: '', metaByCode: new Map(), nameFallback: new Map() };
 
 function getNormalizedBaseProdName(name) {
   let s = removeAccents(String(name || '')).toLowerCase();
-  // Gọt đuôi đơn vị như _Gói, _Chai, _Thùng ở cuối tên để so sánh chuẩn
   s = s.replace(/[_\-\s]+(goi|chai|thung|hop|loc|cay|tui|lon|bich|binh)$/, '');
   return s.replace(/\s+/g, ' ').trim();
 }
 
-function getProductImageNameFallbackMap() {
+// Xây sẵn bảng tra cứu O(1) đúng 1 lần -> Hết lag 100% khi mở Tab Hàng hoặc tìm kiếm
+function ensureProductImageLookupCache() {
   const cacheKey = `${window._prodImgMapVer}_${(products || []).length}`;
-  if (window._prodImgNameFallbackCache.key === cacheKey) {
-    return window._prodImgNameFallbackCache.map;
+  if (window._prodImgLookupCache.key === cacheKey) return window._prodImgLookupCache;
+
+  const metaByCode = new Map();
+  const nameFallback = new Map();
+  const hasAnyImg = window.productImagesMap && window.productImagesMap.size > 0;
+
+  if (hasAnyImg) {
+    (products || []).forEach(p => {
+      const cleanCode = String(p.code || '').trim().toUpperCase();
+      if (!cleanCode) return;
+      const compPrefix = cleanCode.slice(0, 2);
+      const baseName = getNormalizedBaseProdName(p.name);
+      if (!baseName || baseName.length < 6 || baseName.includes('c/k') || baseName.includes('c/khau')) return;
+
+      const compNameKey = `${compPrefix}|${baseName}`;
+      metaByCode.set(cleanCode, compNameKey);
+
+      const imgKey = window.getProductImageKey(cleanCode);
+      const thumb = window.productImagesMap.get(imgKey);
+      if (thumb) {
+        nameFallback.set(compNameKey, { thumb, sourceKey: imgKey });
+      }
+    });
   }
 
-  const map = new Map();
-  (products || []).forEach(p => {
-    const imgKey = window.getProductImageKey(p.code);
-    const thumb = window.productImagesMap.get(imgKey);
-    if (!thumb) return;
-    const compPrefix = String(p.code || '').trim().toUpperCase().slice(0, 2);
-    const baseName = getNormalizedBaseProdName(p.name);
-    if (compPrefix && baseName && baseName.length >= 6 && !baseName.includes('c/k') && !baseName.includes('c/khau')) {
-      map.set(`${compPrefix}|${baseName}`, { thumb, sourceKey: imgKey });
-    }
-  });
+  window._prodImgLookupCache = { key: cacheKey, metaByCode, nameFallback };
+  return window._prodImgLookupCache;
+}
 
-  window._prodImgNameFallbackCache = { key: cacheKey, map };
-  return map;
+function getProductImageNameFallbackMap() {
+  return ensureProductImageLookupCache().nameFallback;
 }
 
 window.getProductImage = function(code) {
-  if (!code) return '';
+  if (!code || !window.productImagesMap || window.productImagesMap.size === 0) return '';
   const imgKey = window.getProductImageKey(code);
 
-  // Lớp 1: Khớp chuẩn theo Mã gốc (Thùng / Cây / Gói / Chai tự động dùng chung 1 ảnh)
+  // Lớp 1: Khớp thẳng theo Mã gốc (O(1) tức thì)
   const directThumb = window.productImagesMap.get(imgKey);
   if (directThumb) return directThumb;
 
-  // Lớp 2: Dự phòng cho các mã đổi code cũ/mới cùng hãng + trùng tên gốc
-  const cleanCode = String(code).trim().toUpperCase();
-  const prodObj = products.find(p => String(p.code || '').trim().toUpperCase() === cleanCode);
-  if (prodObj && prodObj.name) {
-    const compPrefix = cleanCode.slice(0, 2);
-    const baseName = getNormalizedBaseProdName(prodObj.name);
-    const hit = getProductImageNameFallbackMap().get(`${compPrefix}|${baseName}`);
-    if (hit && hit.thumb) return hit.thumb;
-  }
-  return '';
+  // Lớp 2: Khớp dự phòng theo Tên + Công ty (O(1) tức thì, không còn .find())
+  const cache = ensureProductImageLookupCache();
+  if (cache.nameFallback.size === 0) return '';
+  const compNameKey = cache.metaByCode.get(String(code).trim().toUpperCase());
+  if (!compNameKey) return '';
+  const hit = cache.nameFallback.get(compNameKey);
+  return hit ? hit.thumb : '';
 };
 
 // Đồng bộ ảnh sản phẩm gia tăng (siêu tiết kiệm Read)
@@ -17959,7 +17969,7 @@ window.triggerUploadProductImage = function(prodCode) {
     const file = ev.target.files[0];
     if (!file) return;
     try {
-      const compressed = await window.compressImageToBase64(file, 360, 0.65);
+      const compressed = await window.compressImageToBase64(file, 600, 0.72);
       const nowIso = new Date().toISOString();
       const payload = {
         code: imgKey,
