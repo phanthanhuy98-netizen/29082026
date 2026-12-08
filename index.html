@@ -2810,7 +2810,7 @@ window.allStores = (cachedStores || []).filter(s => !s.isDeleted);
         await window.syncProductImagesOptimized(serverMeta, forceCloud);
       }
       // 6. TẢI NHANH CẢNH BÁO ĐỘI XE CHO ADMIN / MANAGER
-      if (currentUser && (currentUser.role === 'admin' || currentUser.role === 'manager') && typeof window.loadFleetData === 'function') {
+      if (currentUser && window.canUserAccessTab('fleet') && typeof window.loadFleetData === 'function') {
         window.loadFleetData(false).catch(() => {});
       }
       if (typeof buildProductIndex === 'function') buildProductIndex();
@@ -3319,7 +3319,9 @@ window.handleLogout = async function() {
   }
 };
   window.handleCustomerLocationAction = async function(storeId) {
-    if (currentUser.role === 'viewer') return alert("⛔ Tài khoản Viewer chỉ có quyền tra cứu!");
+    if (!currentUser || (currentUser.role !== 'admin' && currentUser.role !== 'manager' && !window.canUserAccessTab('sales'))) {
+      return alert("⛔ Tài khoản của bạn không có quyền ghim tọa độ GPS!");
+    }
     const store = stores.find(s => String(s.id) === String(storeId) || String(s.code) === String(storeId));
     if (!store) return alert("Không tìm thấy thông tin khách hàng!");
 
@@ -3407,7 +3409,7 @@ window.handleLogout = async function() {
   };
 // HÀM CẬP NHẬT SỐ ĐIỆN THOẠI KHÁCH HÀNG (MODAL CHUẨN APP) + TỰ ĐỘNG ĐỒNG BỘ SANG MÁY KHÁC
   window.updateCustomerPhone = function(storeId) {
-      if (!currentUser || !['admin', 'manager', 'sales'].includes(currentUser.role)) {
+      if (!currentUser || (!['admin', 'manager'].includes(currentUser.role) && !window.canUserAccessTab('sales'))) {
           return alert("⛔ Tài khoản của bạn không có quyền cập nhật số điện thoại khách hàng!");
       }
 
@@ -4777,7 +4779,7 @@ matched.sort((a, b) => {
           ${hasLat ? `
             <button type="button" class="sales-ghost-btn" onclick="openNativeNavigator(${Number(s.lat)},${Number(s.lng)})"><i class="fa-solid fa-diamond-turn-right" style="color:#059669;"></i> Đường</button>
           ` : ''}
-          ${!isViewer && !hasLat ? `
+         ${(isAdminOrManager || window.canUserAccessTab('sales')) && !hasLat ? `
             <button type="button" class="sales-cta-btn primary" onclick="handleCustomerLocationAction('${s.id}')"><i class="fa-solid fa-location-crosshairs"></i> Ghim GPS</button>
           ` : ''}
           ${isAdminOrManager && hasLat && !isViewer ? `
@@ -7673,12 +7675,21 @@ if (!window.canUserAccessTab(currentTab)) {
     const activePane = document.getElementById(`tabPane_${currentTab}`);
     if (activePane) {
       activePane.style.display = 'block';
-   // Đoạn code mới sửa lại: Tải danh sách NV nếu ở tab Sổ Gốc BH hoặc tab Nhân viên
-if ((currentTab === 'users' || currentTab === 'soGocBH') && users.length === 0 && (isAdmin || isManager || currentUser.role === 'accountant')) {
-  getDocs(collection(db, "users")).then(snap => {
-    users = snap.docs.map(d => ({id:d.id, ...d.data(), role: (d.data().role || 'sales').toLowerCase()}));
-    renderTabContent(currentTab, activePane);
-  }).catch(e => { renderTabContent(currentTab, activePane); });
+  const tabNeedsUsers = ['users', 'soGocBH', 'kpi', 'chiTieu'].includes(currentTab);
+      const canListUsers = isAdmin || isManager
+        || (currentUser.role === 'accountant' && window.canUserAccessTab('soGocBH'))
+        || window.canUserAccessTab('users')
+        || window.canUserAccessTab('kpi');
+
+      if (tabNeedsUsers && users.length === 0 && canListUsers && !window._isLoadingUsers) {
+        window._isLoadingUsers = true;
+        getDocs(collection(db, "users")).then(snap => {
+          users = snap.docs.map(d => ({ id: d.id, ...d.data(), role: (d.data().role || 'sales').toLowerCase() }));
+        }).catch(() => {}).finally(() => {
+          window._isLoadingUsers = false;
+          const latestPane = document.getElementById(`tabPane_${currentTab}`);
+          if (latestPane) renderTabContent(currentTab, latestPane);
+        });
       } else {
         renderTabContent(currentTab, activePane);
       }
@@ -18414,10 +18425,11 @@ window.loadFleetData = async function(forceServer = false, includeLogs = false) 
     console.error("Lỗi tải dữ liệu đội xe:", err);
   }
 };
+  
 
 window.renderFleetTab = async function(container) {
-  if (!currentUser || (currentUser.role !== 'admin' && currentUser.role !== 'manager')) {
-    container.innerHTML = `<div style="text-align:center; padding:30px; color:var(--rose); font-weight:800;">⛔ Chỉ Quản trị viên / Quản lý mới có quyền truy cập mục Đội Xe.</div>`;
+  if (!currentUser || !window.canUserAccessTab('fleet')) {
+    container.innerHTML = `<div style="text-align:center; padding:30px; color:var(--rose); font-weight:800;">⛔ Tài khoản của bạn chưa được cấp quyền truy cập mục Đội Xe.</div>`;
     return;
   }
 
@@ -18427,6 +18439,7 @@ window.renderFleetTab = async function(container) {
   }
 
   const isAdmin = currentUser.role === 'admin';
+  const isHighLevel = currentUser.role === 'admin' || currentUser.role === 'manager';
   const curWin = Number(window._fleetLogsWindowDays || 60);
 
   container.innerHTML = `
@@ -18434,13 +18447,15 @@ window.renderFleetTab = async function(container) {
       <h2 style="font-size:17px; font-weight:900; display:flex; align-items:center; gap:8px;">
         <i class="fa-solid fa-truck-fast" style="color:#0284C7;"></i> Quản Lý & Bảo Trì Đội Xe
       </h2>
-     <div class="excel-group-btns">
+      <div class="excel-group-btns">
         <button id="btnRefreshFleet" type="button" class="sales-ghost-btn" onclick="reloadFleetDataManually()" title="Làm mới dữ liệu đội xe & nhật ký bảo trì">
           <i class="fa-solid fa-rotate" style="color:var(--primary);"></i> Làm mới
         </button>
-        <button type="button" class="btn btn-amber btn-sm" onclick="openVehicleFormModal()" style="font-weight:800;">
-          <i class="fa-solid fa-plus"></i> Thêm Xe Mới
-        </button>
+        ${isHighLevel ? `
+          <button type="button" class="btn btn-amber btn-sm" onclick="openVehicleFormModal()" style="font-weight:800;">
+            <i class="fa-solid fa-plus"></i> Thêm Xe Mới
+          </button>
+        ` : ''}
         <button type="button" class="sales-ghost-btn" onclick="exportFleetExcel()">
           <i class="fa-solid fa-file-excel" style="color:#059669;"></i> Xuất Excel
         </button>
@@ -18475,31 +18490,10 @@ window.renderFleetTab = async function(container) {
 
     <div id="fleetCardsContainer" style="display:grid; grid-template-columns:repeat(auto-fill, minmax(min(100%, 420px), 1fr)); gap:12px; align-items:start;"></div>
   `;
-window.reloadFleetDataManually = async function() {
-  const btn = document.getElementById('btnRefreshFleet');
-  if (btn) {
-    btn.disabled = true;
-    btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin" style="color:var(--primary);"></i> Đang tải...';
-  }
-  try {
-    await window.loadFleetData(true, true);
-    const pane = document.getElementById('tabPane_fleet');
-    if (pane) await window.renderFleetTab(pane);
-    if (typeof triggerHaptic === 'function') triggerHaptic(20);
-    if (typeof playSystemSound === 'function') playSystemSound('success');
-    alert(`✅ Đã đồng bộ mới nhất ${window.fleetVehicles.length} xe & ${window.fleetLogs.length} phiếu bảo trì!`);
-  } catch (err) {
-    alert("⛔ Lỗi làm mới đội xe: " + err.message);
-  } finally {
-    const freshBtn = document.getElementById('btnRefreshFleet');
-    if (freshBtn) {
-      freshBtn.disabled = false;
-      freshBtn.innerHTML = '<i class="fa-solid fa-rotate" style="color:var(--primary);"></i> Làm mới';
-    }
-  }
-};
+
   window.renderFleetCardsOnly();
 };
+
 window.reloadFleetDataManually = async function() {
   const btn = document.getElementById('btnRefreshFleet');
   if (btn) {
@@ -18699,12 +18693,14 @@ window.renderFleetCardsOnly = function() {
           <button type="button" class="sales-ghost-btn" onclick="openVehicleHistoryModal('${v.id}')">
             <i class="fa-solid fa-clock-rotate-left" style="color:#7C3AED;"></i> Nhật ký (${logsForVehicle.length})
           </button>
-          <button type="button" class="sales-ghost-btn" onclick="openVehicleFormModal('${v.id}')" title="Sửa hồ sơ xe">
-            <i class="fa-solid fa-pen" style="color:#D97706;"></i>
-          </button>
-          <button type="button" class="sales-ghost-btn" onclick="deleteVehicleItem('${v.id}')" title="Xóa xe" style="color:#E11D48; border-color:rgba(225,29,72,0.28);">
-            <i class="fa-solid fa-trash"></i>
-          </button>
+         ${(currentUser.role === 'admin' || currentUser.role === 'manager') ? `
+            <button type="button" class="sales-ghost-btn" onclick="openVehicleFormModal('${v.id}')" title="Sửa hồ sơ xe">
+              <i class="fa-solid fa-pen" style="color:#D97706;"></i>
+            </button>
+            <button type="button" class="sales-ghost-btn" onclick="deleteVehicleItem('${v.id}')" title="Xóa xe" style="color:#E11D48; border-color:rgba(225,29,72,0.28);">
+              <i class="fa-solid fa-trash"></i>
+            </button>
+          ` : ''}
         </div>
       </div>
     `;
@@ -19349,8 +19345,10 @@ window.openVehicleHistoryModal = function(vehicleId) {
                   <span style="background:var(--prod-code-bg); color:var(--primary); padding:3px 8px; border-radius:6px; font-size:12px; font-weight:800;">${log.logType}</span>
                   <div style="display:flex; align-items:center; gap:6px;">
                     <span style="font-size:12px; font-weight:700; color:var(--text-muted); margin-right:2px;">${formatDateDDMMYYYY(log.checkDate)}</span>
-                    <button type="button" class="sales-ghost-btn" onclick="openFleetCheckModal('${v.id}', '${log.id}')" style="padding:3px 8px; color:#D97706;" title="Sửa phiếu & ảnh"><i class="fa-solid fa-pen"></i> Sửa</button>
-                    <button type="button" class="sales-ghost-btn" onclick="deleteFleetLogItem('${log.id}', '${v.id}')" style="padding:3px 7px; color:#E11D48;" title="Xóa phiếu"><i class="fa-solid fa-trash"></i></button>
+                   ${(currentUser.role === 'admin' || currentUser.role === 'manager') ? `
+                      <button type="button" class="sales-ghost-btn" onclick="openFleetCheckModal('${v.id}', '${log.id}')" style="padding:3px 8px; color:#D97706;" title="Sửa phiếu & ảnh"><i class="fa-solid fa-pen"></i> Sửa</button>
+                      <button type="button" class="sales-ghost-btn" onclick="deleteFleetLogItem('${log.id}', '${v.id}')" style="padding:3px 7px; color:#E11D48;" title="Xóa phiếu"><i class="fa-solid fa-trash"></i></button>
+                    ` : ''}
                   </div>
                 </div>
 
