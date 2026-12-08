@@ -18710,12 +18710,13 @@ if (prevContainerH > 0) container.style.minHeight = prevContainerH + 'px';
     btn.classList.toggle('active', oc.includes(`'${window._fleetFilterType}'`));
   });
 
+  const activeVehIdSet = new Set((window.fleetVehicles || []).map(v => v.id));
   const logsByVehMap = new Map();
   let fleetPeriodTotalCost = 0;
   let fleetPeriodLogsCount = 0;
 
   (window.fleetLogs || []).forEach(l => {
-    if (!l || l.isDeleted) return;
+    if (!l || l.isDeleted || !activeVehIdSet.has(l.vehicleId)) return;
     if (!logsByVehMap.has(l.vehicleId)) logsByVehMap.set(l.vehicleId, []);
     logsByVehMap.get(l.vehicleId).push(l);
     fleetPeriodTotalCost += Number(l.cost || 0);
@@ -19252,11 +19253,22 @@ window.deleteVehicleItem = async function(vehicleId) {
   if (!ok) return;
 
   try {
-    await updateDoc(doc(db, "fleetVehicles", vehicleId), { isDeleted: true, updatedAt: new Date().toISOString() });
+    const nowIso = new Date().toISOString();
+    const vehLogsSnap = await getDocs(query(collection(db, "fleetLogs"), where("vehicleId", "==", vehicleId)));
+    const logDocs = vehLogsSnap.docs;
+
+    await updateDoc(doc(db, "fleetVehicles", vehicleId), { isDeleted: true, updatedAt: nowIso });
+    for (let i = 0; i < logDocs.length; i += 400) {
+      const batch = writeBatch(db);
+      logDocs.slice(i, i + 400).forEach(d => batch.update(d.ref, { isDeleted: true, updatedAt: nowIso }));
+      await batch.commit();
+    }
+
     window.fleetVehicles = window.fleetVehicles.filter(x => x.id !== vehicleId);
+    window.fleetLogs = (window.fleetLogs || []).filter(l => l.vehicleId !== vehicleId);
     window.recalculateFleetAlertBadge();
     window.renderFleetCardsOnly();
-    alert(`✅ Đã xóa xe [${v.plateNumber}]!`);
+    alert(`✅ Đã xóa xe [${v.plateNumber}] và ${logDocs.length} phiếu liên quan!`);
   } catch (err) {
     alert("⛔ Lỗi xóa xe: " + err.message);
   }
@@ -19985,7 +19997,8 @@ window.exportFleetExcel = function() {
     };
   });
 
-  const sheet2 = (window.fleetLogs || []).map(l => ({
+  const activeVehIdSet = new Set((window.fleetVehicles || []).map(v => v.id));
+  const sheet2 = (window.fleetLogs || []).filter(l => activeVehIdSet.has(l.vehicleId)).map(l => ({
     "Ngày": formatDateDDMMYYYY(l.checkDate),
     "Biển Số / Mã Xe": l.plateNumber || '',
     "Loại Phiếu": l.logType || '',
