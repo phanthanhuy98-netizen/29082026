@@ -18506,6 +18506,9 @@ window.evaluateVehicleAlerts = function(v) {
   let usedSinceLast = 0;
   let maintPct = 0;
 
+  // Mốc BD lớn: bắt đầu từ lastMaintMeter + ngày lastMaintDate, chu kỳ intM có nguồn maintSource
+  const lastMaintDate = v.lastMaintDate || v.lastCheckDate || '';
+  const maintSource = v.maintSource || '';
   if (intM > 0) {
     nextMeter = lastM + intM;
     remainMeter = nextMeter - curM;
@@ -18523,7 +18526,7 @@ window.evaluateVehicleAlerts = function(v) {
   if (alerts.some(a => a.level === 'danger')) worstLevel = 'danger';
   else if (alerts.some(a => a.level === 'warning')) worstLevel = 'warning';
 
-  return { worstLevel, alerts, techIssues, nextMeter, remainMeter, usedSinceLast, maintPct, maintDays, unit };
+  return { worstLevel, alerts, techIssues, nextMeter, remainMeter, usedSinceLast, maintPct, maintDays, unit, lastMaintDate, maintSource, lastMaintMeter: lastM, intervalMeter: intM };
 };
 
 window._fleetVehiclesLoaded = false;
@@ -18615,6 +18618,9 @@ window.renderFleetTab = async function(container) {
         <i class="fa-solid fa-truck-fast" style="color:#0284C7;"></i> Quản Lý & Bảo Trì Đội Xe
       </h2>
       <div class="excel-group-btns">
+        <button type="button" class="sales-ghost-btn" onclick="deleteOrphanFleetLogs()" title="Xóa phiếu không thuộc xe nào (hay gây ra vụ xóa hết mà vẫn còn 2 phiếu)" style="color:#E11D48; border-color:rgba(225,29,72,0.28);">
+          <i class="fa-solid fa-broom"></i> Dọn phiếu mồ côi
+        </button>
         <button id="btnRefreshFleet" type="button" class="sales-ghost-btn" onclick="reloadFleetDataManually()" title="Làm mới dữ liệu đội xe & nhật ký bảo trì">
           <i class="fa-solid fa-rotate" style="color:var(--primary);"></i> Làm mới
         </button>
@@ -18681,7 +18687,10 @@ window.reloadFleetDataManually = async function() {
     }
     if (typeof triggerHaptic === 'function') triggerHaptic(20);
     if (typeof playSystemSound === 'function') playSystemSound('success');
-    alert(`✅ Đã đồng bộ mới nhất ${window.fleetVehicles.length} xe & ${window.fleetLogs.length} phiếu bảo trì!`);
+    const _activeIds = new Set((window.fleetVehicles || []).map(x => x.id));
+    const _countedLogs = (window.fleetLogs || []).filter(l => !l.isDeleted && _activeIds.has(l.vehicleId)).length;
+    const _orphanLogs = (window.fleetLogs || []).filter(l => !l.isDeleted && !_activeIds.has(l.vehicleId)).length;
+    alert(`✅ Đã đồng bộ mới nhất ${window.fleetVehicles.length} xe & ${_countedLogs} phiếu bảo trì${_orphanLogs > 0 ? ` (+ ${_orphanLogs} phiếu mồ côi - không thuộc xe nào)` : ''}!`);
   } catch (err) {
     alert("⛔ Lỗi làm mới đội xe: " + err.message);
   } finally {
@@ -18829,20 +18838,31 @@ if (prevContainerH > 0) container.style.minHeight = prevContainerH + 'px';
     let meterBarHtml = '';
     if (!isInactive && Number(v.maintIntervalMeter || 0) > 0) {
       const barCol = ev.remainMeter <= 0 ? '#E11D48' : (ev.maintPct >= 85 ? '#D97706' : '#10B981');
-      const remTxt = ev.remainMeter <= 0
-        ? `<b style="color:#E11D48;">Quá ${Math.abs(ev.remainMeter).toLocaleString('en-US')} ${ev.unit}</b>`
-        : `Còn <b style="color:${barCol};">${ev.remainMeter.toLocaleString('en-US')} ${ev.unit}</b>`;
+      const warnTxt = ev.remainMeter <= 0
+        ? `<b style="color:#E11D48;">🔴 QUÁ HẠN ${Math.abs(ev.remainMeter).toLocaleString('en-US')} ${ev.unit} - Làm BD lớn ngay</b>`
+        : (ev.remainMeter <= (isForklift ? 25 : 500)
+          ? `<b style="color:#D97706;">🟡 SẮP ĐẾN HẠN - Còn ${ev.remainMeter.toLocaleString('en-US')} ${ev.unit}</b>`
+          : `<b style="color:#047857;">🟢 Còn ${ev.remainMeter.toLocaleString('en-US')} ${ev.unit} tới BD lớn</b>`);
+      const srcTxt = ev.maintSource ? ` • Nguồn: ${ev.maintSource}` : ' • Chưa chọn nguồn chu kỳ';
       meterBarHtml = `
-        <div style="background:var(--bg-dark); border:1px solid var(--card-border); border-radius:9px; padding:7px 10px;">
-          <div style="display:flex; justify-content:space-between; align-items:center; font-size:11.5px; color:var(--text-muted); margin-bottom:5px; font-variant-numeric:tabular-nums;">
-            <span>Chu kỳ BD: <b style="color:var(--text-main);">${ev.usedSinceLast.toLocaleString('en-US')} / ${Number(v.maintIntervalMeter).toLocaleString('en-US')} ${ev.unit}</b></span>
-            <span>${remTxt}</span>
+        <div style="background:var(--bg-dark); border:1px solid var(--card-border); border-radius:9px; padding:8px 10px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; font-size:11.5px; color:var(--text-muted); margin-bottom:4px;">
+            <span><b style="color:var(--text-main);">BẢO DƯỠNG LỚN</b>${srcTxt}</span>
+            <span>${warnTxt}</span>
           </div>
-          <div style="width:100%; height:6px; background:rgba(148,163,184,0.22); border-radius:999px; overflow:hidden;">
+          <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:6px; font-size:11.5px; text-align:center; font-variant-numeric:tabular-nums; margin-bottom:6px;">
+            <div style="background:var(--card-bg); border-radius:7px; padding:5px 4px;"><div style="color:var(--text-muted);">BẮT ĐẦU TỪ</div><b style="color:var(--text-main);">${Number(ev.lastMaintMeter || 0).toLocaleString('en-US')} ${ev.unit}</b><div style="color:var(--text-muted); font-size:11px;">${ev.lastMaintDate ? formatDateDDMMYYYY(ev.lastMaintDate) : 'Chưa có ngày'}</div></div>
+            <div style="background:var(--card-bg); border-radius:7px; padding:5px 4px;"><div style="color:var(--text-muted);">HIỆN TẠI</div><b style="color:var(--primary);">${Number(v.currentMeter || 0).toLocaleString('en-US')} ${ev.unit}</b><div style="color:var(--text-muted); font-size:11px;">Đã chạy ${ev.usedSinceLast.toLocaleString('en-US')} / ${Number(v.maintIntervalMeter).toLocaleString('en-US')}</div></div>
+            <div style="background:var(--card-bg); border-radius:7px; padding:5px 4px;"><div style="color:var(--text-muted);">MỐC TIẾP THEO</div><b style="color:${barCol};">${ev.nextMeter.toLocaleString('en-US')} ${ev.unit}</b><div style="color:var(--text-muted); font-size:11px;">Chu kỳ ${Number(v.maintIntervalMeter).toLocaleString('en-US')} ${ev.unit}</div></div>
+          </div>
+          <div style="width:100%; height:7px; background:rgba(148,163,184,0.22); border-radius:999px; overflow:hidden;">
             <div style="width:${ev.maintPct}%; height:100%; background:${barCol}; border-radius:999px;"></div>
           </div>
+          <div style="font-size:11px; color:var(--text-muted); margin-top:4px; text-align:right;">${ev.maintPct}% chu kỳ • Công thức: Mốc tiếp = Bắt đầu + Chu kỳ</div>
         </div>
       `;
+    } else if (!isInactive) {
+      meterBarHtml = `<div style="background:rgba(217,119,6,0.08); border:1px dashed rgba(217,119,6,0.4); border-radius:9px; padding:7px 10px; font-size:12px; font-weight:800; color:#B45309;">⚠️ Chưa chốt chu kỳ BD lớn cho xe này - Vào Sửa hồ sơ xe để nhập Chu kỳ + Nguồn (Sổ hãng / Gara) + Ngày bắt đầu mốc.</div>`;
     }
 
     const alertChipsHtml = isInactive ? `
@@ -19053,9 +19073,28 @@ window.openVehicleFormModal = function(vehicleId = null) {
                 <input type="text" inputmode="numeric" id="fvLastMeter" value="${fmtNum(v?.lastMaintMeter)}" oninput="formatFleetNumInput(this)" style="margin:4px 0 0; padding:8px; font-size:13.5px; font-weight:800;">
               </div>
               <div>
-                <label id="lblFvInterval" style="font-size:11px; font-weight:800; color:var(--text-muted);">${isForklift?'Chu kỳ (Giờ)':'Chu kỳ (KM)'}</label>
+                <label id="lblFvInterval" style="font-size:11px; font-weight:800; color:var(--text-muted);">${isForklift?'Chu kỳ BD lớn (Giờ)':'Chu kỳ BD lớn (KM)'} *</label>
                 <input type="text" inputmode="numeric" id="fvInterval" value="${fmtNum(v?.maintIntervalMeter ?? (isForklift ? 250 : 5000))}" oninput="formatFleetNumInput(this)" style="margin:4px 0 0; padding:8px; font-size:13.5px; font-weight:800;">
               </div>
+            </div>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-top:6px;">
+              <div>
+                <label style="font-size:11px; font-weight:800; color:var(--text-muted);">Chu kỳ 5.000 dựa vào đâu? *</label>
+                <select id="fvMaintSource" style="margin:4px 0 0; padding:8px; font-size:12.5px; font-weight:800;">
+                  <option value="" ${!v?.maintSource?'selected':''}>-- Chọn nguồn --</option>
+                  <option value="Sổ hãng / HDSD" ${v?.maintSource==='Sổ hãng / HDSD'?'selected':''}>Sổ hãng / HDSD</option>
+                  <option value="Gara / Thợ sửa" ${v?.maintSource==='Gara / Thợ sửa'?'selected':''}>Gara / Thợ sửa</option>
+                  <option value="Quy định công ty" ${v?.maintSource==='Quy định công ty'?'selected':''}>Quy định công ty</option>
+                  <option value="Kinh nghiệm vận hành" ${v?.maintSource==='Kinh nghiệm vận hành'?'selected':''}>Kinh nghiệm vận hành</option>
+                </select>
+              </div>
+              <div>
+                <label style="font-size:11px; font-weight:800; color:var(--text-muted);">Ngày bắt đầu mốc hiện tại</label>
+                <input type="date" id="fvLastMaintDate" value="${v?.lastMaintDate || ''}" style="margin:4px 0 0; padding:8px; font-size:12.5px; font-weight:700;">
+              </div>
+            </div>
+            <div style="font-size:11px; color:var(--text-muted); line-height:1.4; margin-top:6px; background:rgba(37,99,235,0.06); border-radius:8px; padding:6px 8px;">
+              Công thức: <b>Mốc tiếp theo = Mốc bắt đầu (KM BD gần nhất) + Chu kỳ</b>. Ví dụ: Bắt đầu 120.000 km + 5.000 km = <b>125.000 km</b>. Nếu để trống ngày, hệ thống lấy ngày lập phiếu BD lớn gần nhất.
             </div>
           </div>
 
@@ -19063,14 +19102,15 @@ window.openVehicleFormModal = function(vehicleId = null) {
             <div style="font-size:12px; font-weight:900; color:var(--amber); margin-bottom:8px;">
               <i class="fa-regular fa-calendar-check"></i> Lịch Tự Lặp Theo Ngày & Giấy Tờ Định Kỳ
             </div>
-            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
-              <div>
-                <label id="lblFvIntervalDays" style="font-size:11px; font-weight:800; color:var(--primary);">${isForklift?'Lặp châm nước / BT (ngày)':'Lặp bảo trì định kỳ (ngày)'}</label>
-                <input type="number" id="fvIntervalDays" min="0" max="365" value="${defaultIntDays}" placeholder="VD: 15 (0 = tắt)" style="margin:4px 0 0; padding:8px; font-size:13.5px; font-weight:800; color:var(--primary);">
+            <!-- FIX CĂN HÀNG: 2 ô này phải ngang hàng nhau, label cùng cao, input cùng cao, không thụt -->
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; align-items:start;">
+              <div style="display:flex; flex-direction:column; justify-content:flex-start;">
+                <label id="lblFvIntervalDays" style="font-size:11px; font-weight:800; color:var(--primary); min-height:28px; display:flex; align-items:flex-end; line-height:1.2;">${isForklift?'Lặp châm nước / BT (ngày)':'Lặp bảo trì định kỳ (ngày)'}</label>
+                <input type="number" id="fvIntervalDays" min="0" max="365" value="${defaultIntDays}" placeholder="VD: 15 (0 = tắt)" style="margin:4px 0 0; padding:8px; height:38px; box-sizing:border-box; font-size:13.5px; font-weight:800; color:var(--primary);">
               </div>
-              <div>
-                <label style="font-size:11px; font-weight:800; color:var(--text-muted);">Ngày hẹn kế tiếp (trống = tự cộng)</label>
-                <input type="date" id="fvNextMaintDate" value="${v?.nextMaintDate || ''}" style="margin:4px 0 0; padding:8px; font-size:13px; font-weight:700;">
+              <div style="display:flex; flex-direction:column; justify-content:flex-start;">
+                <label style="font-size:11px; font-weight:800; color:var(--text-muted); min-height:28px; display:flex; align-items:flex-end; line-height:1.2;">Ngày hẹn kế tiếp (trống = tự cộng)</label>
+                <input type="date" id="fvNextMaintDate" value="${v?.nextMaintDate || ''}" style="margin:4px 0 0; padding:8px; height:38px; box-sizing:border-box; font-size:13px; font-weight:700;">
               </div>
               <div>
                 <label id="lblFvInsp" style="font-size:11px; font-weight:800; color:var(--text-muted);">${isForklift?'Hạn Kiểm định AT':'Hạn Đăng kiểm'}</label>
@@ -19211,6 +19251,8 @@ window.saveVehicleForm = async function(e, existingId) {
     currentMeter: window.parseFleetNum(document.getElementById('fvCurMeter').value),
     lastMaintMeter: window.parseFleetNum(document.getElementById('fvLastMeter').value),
     maintIntervalMeter: window.parseFleetNum(document.getElementById('fvInterval').value),
+    maintSource: (document.getElementById('fvMaintSource')?.value || ''),
+    lastMaintDate: (document.getElementById('fvLastMaintDate')?.value || existingVeh?.lastMaintDate || ''),
     maintIntervalDays,
     inspectionExpiry: document.getElementById('fvInsp').value || '',
     insuranceExpiry: document.getElementById('fvIns').value || '',
@@ -19419,14 +19461,18 @@ window.openFleetCheckModal = function(vehicleId, editLogId = null) {
           </button>
 
           <!-- Khối cập nhật chu kỳ đồng hồ & ngày thủ công -->
-          <div id="fcMaintSection" style="background:rgba(37,99,235,0.05); border:1px dashed rgba(37,99,235,0.35); border-radius:12px; padding:10px; display:flex; flex-direction:column; gap:8px;">
-            <label style="display:flex; align-items:center; gap:8px; font-size:12.5px; font-weight:800; color:var(--primary); cursor:pointer;">
+          <!-- FIX CĂN HÀNG PHIẾU: checkbox chiếm 2 cột, Ngày hẹn kế tiếp + Trạng thái xe ngang hàng nhau, không thụt -->
+          <div id="fcMaintSection" style="background:rgba(37,99,235,0.05); border:1px dashed rgba(37,99,235,0.35); border-radius:12px; padding:10px; display:grid; grid-template-columns:1fr 1fr; gap:8px; align-items:start;">
+            <label style="grid-column:1 / -1; display:flex; align-items:flex-start; gap:8px; font-size:12.5px; font-weight:800; color:var(--primary); cursor:pointer; line-height:1.35;">
               <input type="checkbox" id="fcResetMaintMeter" style="width:18px; height:18px; margin:0; -webkit-appearance:checkbox; appearance:auto;">
-              Đã bảo dưỡng lớn → Đặt lại mốc đồng hồ (${Number(v.maintIntervalMeter || 0).toLocaleString('en-US')} ${unit}) từ số này
+              Đã bảo dưỡng lớn → Chốt mốc mới: Bắt đầu từ <b>${Number(v.currentMeter || 0).toLocaleString('en-US')} ${unit}</b> ngày <b>${formatDateDDMMYYYY(checkDate || todayStr)}</b> • Mốc tiếp: <b>${(Number(v.currentMeter || 0) + Number(v.maintIntervalMeter || 0)).toLocaleString('en-US')} ${unit}</b> • Chu kỳ: <b>${Number(v.maintIntervalMeter || 0).toLocaleString('en-US')} ${unit}</b> ${v.maintSource ? `(${v.maintSource})` : '(Chưa chọn nguồn)'} • Mốc cũ: ${Number(v.lastMaintMeter || 0).toLocaleString('en-US')} ${unit} ${v.lastMaintDate ? `(${formatDateDDMMYYYY(v.lastMaintDate)})` : ''}
             </label>
-            <div>
-              <label style="font-size:11px; font-weight:800; color:var(--text-muted);">Hẹn bảo trì / châm nước cất kế tiếp (chỉnh tay nếu cần)</label>
-              <input type="date" id="fcNextMaintDate" value="${v.nextMaintDate || ''}" style="margin:3px 0 0; padding:7px; font-size:12.5px;">
+            <div style="font-size:11px; color:var(--text-muted); line-height:1.4; background:rgba(37,99,235,0.06); border-radius:8px; padding:6px 8px;">
+              Chỉ tick khi làm <b>Bảo dưỡng lớn</b> (đại tu / thay nhớt thủy lực / làm máy). <b>Bảo dưỡng nhỏ</b> (thay nhớt, lọc gió) thì <b>không tick</b> — mốc không đổi. Khi tick, hệ thống lưu luôn <b>KM bắt đầu + Ngày bắt đầu</b> để lần sau tra được.
+            </div>
+            <div style="display:flex; flex-direction:column; justify-content:flex-start;">
+              <label style="font-size:11px; font-weight:800; color:var(--text-muted); min-height:28px; display:flex; align-items:flex-end; line-height:1.2;">Hẹn bảo trì / châm nước cất kế tiếp (chỉnh tay nếu cần)</label>
+              <input type="date" id="fcNextMaintDate" value="${v.nextMaintDate || ''}" oninput="const _chk=document.getElementById('fcAutoRollMaintDate'); if(_chk) _chk.checked=false;" style="margin:4px 0 0; padding:8px; height:38px; box-sizing:border-box; font-size:12.5px;">
               <div style="display:flex; gap:4px; flex-wrap:wrap; margin-top:5px;">
                 <button type="button" class="sales-ghost-btn" onclick="applyQuickFleetDate('fcNextMaintDate', 7, 0)" style="padding:3px 7px; font-size:11px;">+7 ngày</button>
                 <button type="button" class="sales-ghost-btn" onclick="applyQuickFleetDate('fcNextMaintDate', 15, 0)" style="padding:3px 7px; font-size:11px;">+15 ngày</button>
@@ -19435,9 +19481,9 @@ window.openFleetCheckModal = function(vehicleId, editLogId = null) {
               </div>
             </div>
             ${isHighLevel ? `
-              <div>
-                <label style="font-size:11px; font-weight:800; color:var(--text-muted);">Trạng thái xe sau phiếu này</label>
-                <select id="fcVehicleStatus" style="margin:3px 0 0; padding:7px; font-size:12.5px; font-weight:800;">
+              <div style="display:flex; flex-direction:column; justify-content:flex-start;">
+                <label style="font-size:11px; font-weight:800; color:var(--text-muted); min-height:28px; display:flex; align-items:flex-end; line-height:1.2;">Trạng thái xe sau phiếu này</label>
+                <select id="fcVehicleStatus" style="margin:4px 0 0; padding:8px; height:38px; box-sizing:border-box; font-size:12.5px; font-weight:800;">
                   <option value="active" ${(!v.status || v.status==='active')?'selected':''}>Đang hoạt động</option>
                   <option value="maintenance" ${v.status==='maintenance'?'selected':''}>Đang sửa chữa</option>
                   <option value="inactive" ${v.status==='inactive'?'selected':''}>Tạm ngưng</option>
@@ -19731,10 +19777,21 @@ window.saveFleetCheckLog = async function(e, vehicleId, editLogId = '') {
   if (autoRollChecked && intervalDays > 0) {
     newNextMaintDate = window.addDaysToYmd(checkDate, intervalDays);
   }
+  // FIX 4 - QUYỀN: Nhân viên thường lập phiếu thì KHÔNG được đổi hồ sơ xe (ngày hẹn, đăng kiểm, bảo hiểm, phí ĐB)
+  // Trước đây ai lập phiếu cũng đổi được, rất nguy hiểm.
+  let newInspDateFix = document.getElementById('fcNewInsp')?.value || '';
+  let newInsDateFix = document.getElementById('fcNewIns')?.value || '';
+  let newRoadFeeDateFix = v.type === 'truck' ? (document.getElementById('fcNewRoadFee')?.value || '') : (v.roadFeeExpiry || '');
+  if (!window.isFleetHighLevel()) {
+    newNextMaintDate = v.nextMaintDate || '';
+    newInspDateFix = v.inspectionExpiry || '';
+    newInsDateFix = v.insuranceExpiry || '';
+    newRoadFeeDateFix = v.roadFeeExpiry || '';
+  }
 
-  const newInspDate = document.getElementById('fcNewInsp')?.value || '';
-  const newInsDate = document.getElementById('fcNewIns')?.value || '';
-  const newRoadFeeDate = v.type === 'truck' ? (document.getElementById('fcNewRoadFee')?.value || '') : (v.roadFeeExpiry || '');
+  const newInspDate = newInspDateFix;
+  const newInsDate = newInsDateFix;
+  const newRoadFeeDate = newRoadFeeDateFix;
 
   const nowIso = new Date().toISOString();
   const logPayload = {
@@ -19792,6 +19849,8 @@ window.saveFleetCheckLog = async function(e, vehicleId, editLogId = '') {
   }
   if (resetMaint) {
     vehiclePatch.lastMaintMeter = newMeter;
+    vehiclePatch.lastMaintDate = checkDate;
+    // Giữ nguyên nguồn chu kỳ đã chốt ở hồ sơ xe, không tự đổi khi lập phiếu
   }
   if (window.isFleetHighLevel()) {
     const stSel = document.getElementById('fcVehicleStatus');
@@ -19871,7 +19930,10 @@ window.openVehicleHistoryModal = function(vehicleId) {
               ${allLogs.length} phiếu (${winLabel})${isHighLevel ? ` • Chi phí: <b style="color:var(--rose);">${totalCost.toLocaleString('en-US')} đ</b>` : ''}
             </div>
           </div>
-          <button type="button" class="sales-ghost-btn" onclick="document.getElementById('dynamicModalContainer').innerHTML=''; document.getElementById('dynamicModalContainer').classList.add('hidden');">✖ Đóng</button>
+          <div style="display:flex; gap:6px; flex-wrap:wrap; justify-content:flex-end;">
+            ${isHighLevel && allLogs.length > 0 ? `<button type="button" class="sales-ghost-btn" onclick="deleteAllFleetLogsForVehicle('${v.id}')" style="color:#E11D48; border-color:rgba(225,29,72,0.28); font-size:11.5px;">🗑 Xóa tất cả (${allLogs.length})</button>` : ''}
+            <button type="button" class="sales-ghost-btn" onclick="document.getElementById('dynamicModalContainer').innerHTML=''; document.getElementById('dynamicModalContainer').classList.add('hidden');">✖ Đóng</button>
+          </div>
         </div>
 
         <div class="sales-seg-track" style="margin-bottom:10px; flex-shrink:0;">
@@ -19934,6 +19996,49 @@ window.openVehicleHistoryModal = function(vehicleId) {
   modalContainer.classList.remove('hidden');
 };
 
+// FIX 1: XÓA TẤT CẢ PHIẾU CỦA 1 XE + DỌN PHIẾU MỒ CÔI (xe đã xóa nhưng phiếu còn sót)
+window.deleteAllFleetLogsForVehicle = async function(vehicleId) {
+  if (!window.isFleetHighLevel()) return alert("⛔ Chỉ Admin hoặc Manager mới có quyền xóa phiếu!");
+  const v = window.fleetVehicles.find(x => x.id === vehicleId);
+  const count = (window.fleetLogs || []).filter(l => l.vehicleId === vehicleId && !l.isDeleted).length;
+  if (count === 0) return alert("Xe này không còn phiếu nào để xóa.");
+  const ok = await window.showCustomConfirm("Xóa Tất Cả Phiếu Của Xe", `Bạn có chắc muốn xóa toàn bộ ${count} phiếu của xe [${v?.plateNumber || ''}]? Hành động này xóa trên Firebase luôn, không hiện lại khi làm mới.`, "fa-trash", "Xóa tất cả", "Hủy");
+  if (!ok) return;
+  try {
+    const snap = await getDocs(query(collection(db, "fleetLogs"), where("vehicleId", "==", vehicleId)));
+    const nowIso = new Date().toISOString();
+    for (let i = 0; i < snap.docs.length; i += 400) {
+      const batch = writeBatch(db);
+      snap.docs.slice(i, i + 400).forEach(d => batch.update(d.ref, { isDeleted: true, updatedAt: nowIso }));
+      await batch.commit();
+    }
+    window.fleetLogs = (window.fleetLogs || []).filter(l => l.vehicleId !== vehicleId);
+    window.recalculateFleetAlertBadge();
+    openVehicleHistoryModal(vehicleId);
+    window.renderFleetCardsOnly();
+    alert(`✅ Đã xóa ${snap.docs.length} phiếu của xe [${v?.plateNumber || ''}] trên Firebase!`);
+  } catch (err) { alert("⛔ Lỗi xóa tất cả phiếu: " + err.message); }
+};
+window.deleteOrphanFleetLogs = async function() {
+  if (!window.isFleetHighLevel()) return alert("⛔ Chỉ Admin hoặc Manager mới có quyền dọn phiếu mồ côi!");
+  const activeIds = new Set((window.fleetVehicles || []).map(x => x.id));
+  const orphans = (window.fleetLogs || []).filter(l => !l.isDeleted && !activeIds.has(l.vehicleId));
+  if (orphans.length === 0) return alert("Không có phiếu mồ côi nào. 2 phiếu kia đã sạch rồi.");
+  const ok = await window.showCustomConfirm("Dọn Phiếu Mồ Côi", `Tìm thấy ${orphans.length} phiếu không thuộc xe nào còn hoạt động (xe đã bị xóa / tạo lại). Xóa hết ${orphans.length} phiếu này trên Firebase?`, "fa-broom", "Dọn ngay", "Hủy");
+  if (!ok) return;
+  try {
+    const nowIso = new Date().toISOString();
+    for (let i = 0; i < orphans.length; i += 400) {
+      const batch = writeBatch(db);
+      orphans.slice(i, i + 400).forEach(l => batch.update(doc(db, "fleetLogs", l.id), { isDeleted: true, updatedAt: nowIso }));
+      await batch.commit();
+    }
+    window.fleetLogs = (window.fleetLogs || []).filter(l => activeIds.has(l.vehicleId));
+    window.recalculateFleetAlertBadge();
+    window.renderFleetCardsOnly();
+    alert(`✅ Đã dọn ${orphans.length} phiếu mồ côi trên Firebase! Làm mới lại sẽ không còn hiện nữa.`);
+  } catch (err) { alert("⛔ Lỗi dọn phiếu mồ côi: " + err.message); }
+};
 window.deleteFleetLogItem = async function(logId, vehicleId) {
   if (!window.isFleetHighLevel()) return alert("⛔ Chỉ Admin hoặc Manager mới có quyền xóa phiếu!");
   const ok = await window.showCustomConfirm("Xóa Phiếu Bảo Trì", "Bạn có chắc muốn xóa phiếu kiểm tra này?", "fa-trash", "Xóa", "Hủy");
@@ -19971,11 +20076,18 @@ window.deleteFleetLogItem = async function(logId, vehicleId) {
 };
 
 // XUẤT EXCEL HỒ SƠ ĐỘI XE & LỊCH SỬ BẢO TRÌ (CHỈ ADMIN / MANAGER)
-window.exportFleetExcel = function() {
+window.exportFleetExcel = async function() {
   if (!window.isFleetHighLevel()) return alert("⛔ Chỉ Admin hoặc Manager mới có quyền xuất Excel đội xe!");
   if (!window.fleetVehicles || window.fleetVehicles.length === 0) {
     return alert("Chưa có dữ liệu đội xe để xuất Excel!");
   }
+  // FIX 4 - EXPORT: Trước đây chỉ xuất phiếu trong cửa sổ 60 ngày đang hiển thị nên hay bị thiếu.
+  // Giờ lấy đủ tất cả phiếu chưa xóa trên Firebase rồi mới xuất.
+  try {
+    const _allSnap = await getDocs(query(collection(db, "fleetLogs"), limit(1000)));
+    const _allLogs = _allSnap.docs.map(d => ({ id: d.id, ...d.data() })).filter(l => !l.isDeleted);
+    if (_allLogs.length > 0) window.fleetLogs = _allLogs.sort((a,b)=>String(b.checkDate||'').localeCompare(String(a.checkDate||'')));
+  } catch (e) { /* Nếu lỗi mạng thì vẫn xuất theo dữ liệu đang có */ }
   const sheet1 = window.fleetVehicles.map(v => {
     const ev = window.evaluateVehicleAlerts(v);
     return {
