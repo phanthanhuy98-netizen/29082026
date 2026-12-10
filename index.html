@@ -1994,10 +1994,9 @@ window.loadMoreCustomers = function() {
         }
         dbInstance.createObjectStore("localStores", { keyPath: "id" });
 
-        if (dbInstance.objectStoreNames.contains("offlineCheckins")) {
-          dbInstance.deleteObjectStore("offlineCheckins");
+        if (!dbInstance.objectStoreNames.contains("offlineCheckins")) {
+          dbInstance.createObjectStore("offlineCheckins", { keyPath: "id" });
         }
-        dbInstance.createObjectStore("offlineCheckins", { keyPath: "id" });
         if (!dbInstance.objectStoreNames.contains("localRoutes")) dbInstance.createObjectStore("localRoutes", { keyPath: "id" });
         if (!dbInstance.objectStoreNames.contains("localCompanies")) dbInstance.createObjectStore("localCompanies", { keyPath: "maCtu" });
         
@@ -2012,69 +2011,132 @@ window.loadMoreCustomers = function() {
 // ==================================================
 // HỆ THỐNG ĐỒNG BỘ OFFLINE CHẠY NGẦM (BACKGROUND SYNC)
 // ==================================================
-window.syncOfflineOrders = async function() {
-    if (!navigator.onLine || !idbDb) return;
+window.escHtml = function(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+};
+
+window.escJsStr = function(str) {
+  return String(str ?? '')
+    .replace(/\\/g, '\\\\')
+    .replace(/'/g, "\\'")
+    .replace(/"/g, '&quot;')
+    .replace(/\r?\n/g, ' ');
+};
+
+window.closeDynamicModal = function() {
+  const m = document.getElementById('dynamicModalContainer');
+  if (m) {
+    m.innerHTML = '';
+    m.classList.add('hidden');
+  }
+};
+
+window.saveOfflineOrderLocal = async function(orderObj) {
+  if (!idbDb) await initIndexedDB();
+  return new Promise((resolve) => {
     try {
-        const tx = idbDb.transaction(["offlineOrders"], "readonly");
-        const store = tx.objectStore("offlineOrders");
-        const request = store.getAll();
-        
-        request.onsuccess = async () => {
-            const offlineItems = request.result || [];
-            if (offlineItems.length === 0) return;
+      const tx = idbDb.transaction(["offlineOrders"], "readwrite");
+      tx.objectStore("offlineOrders").put({ ...orderObj, isOfflinePending: true });
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    } catch (e) { resolve(false); }
+  });
+};
 
-            console.log(`Đang đồng bộ ${offlineItems.length} đơn hàng offline...`);
-            const batch = writeBatch(db);
-            let syncedIds = [];
+window.saveOfflineCheckinLocal = async function(checkinObj) {
+  if (!idbDb) await initIndexedDB();
+  return new Promise((resolve) => {
+    try {
+      const tx = idbDb.transaction(["offlineCheckins"], "readwrite");
+      const id = checkinObj.id || ('chk_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7));
+      tx.objectStore("offlineCheckins").put({ ...checkinObj, id, savedAt: new Date().toISOString() });
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    } catch (e) { resolve(false); }
+  });
+};
 
-            // Duyệt qua đơn hàng offline, nạp vào Batch để đẩy lên Firebase
-            offlineItems.forEach(order => {
-                // Nếu soCtu có chứa dấu '-' (Tức là tạo offline), ta có thể ép nó lấy số chuẩn ở đây nếu muốn,
-                // hoặc cứ giữ nguyên để kế toán biết đây là đơn tạo lúc rớt mạng.
-                const docRef = doc(db, "orders", order.id);
-                batch.set(docRef, { ...order, isSynced: true, syncedAt: serverTimestamp(), syncAt: new Date().toISOString() }, { merge: true });
-                syncedIds.push(order.id);
-            });
+window.syncOfflineOrders = async function() {
+  if (!navigator.onLine || !idbDb) return;
+  try {
+    const offlineItems = await new Promise((resolve) => {
+      const tx = idbDb.transaction(["offlineOrders"], "readonly");
+      const req = tx.objectStore("offlineOrders").getAll();
+      req.onsuccess = () => resolve(req.result || []);
+      req.onerror = () => resolve([]);
+    });
+    if (offlineItems.length === 0) return;
 
-            await batch.commit();
+    const syncedIds = [];
+    for (const rawOrder of offlineItems) {
+      const orderToSave = { ...rawOrder };
+      if (orderToSave.isOfflinePending && !orderToSave.isEditedOrder) {
+        orderToSave.soCtu = await window.getNextSoCtuWithRetry();
+      }
+      delete orderToSave.isOfflinePending;
+      delete orderToSave.isEditedOrder;
 
-            // Đồng bộ thành công, xóa khỏi IndexedDB
-            const delTx = idbDb.transaction(["offlineOrders"], "readwrite");
-            const delStore = delTx.objectStore("offlineOrders");
-            syncedIds.forEach(id => delStore.delete(id));
-            
-            console.log("✅ Đồng bộ đơn hàng Offline thành công!");
-        };
-    } catch (e) { console.error("Lỗi đồng bộ Orders:", e); }
+      const docRef = doc(db, "orders", orderToSave.id);
+      await setDoc(docRef, {
+        ...orderToSave,
+        isSynced: true,
+        syncedAt: serverTimestamp(),
+        syncAt: new Date().toISOString()
+      }, { merge: true });
+
+      const idx = orders.findIndex(o => o.id === orderToSave.id);
+      if (idx > -1) orders[idx] = { ...orders[idx], ...orderToSave, isSynced: true };
+      syncedIds.push(orderToSave.id);
+    }
+
+    if (syncedIds.length > 0) {
+      const delTx = idbDb.transaction(["offlineOrders"], "readwrite");
+      const delStore = delTx.objectStore("offlineOrders");
+      syncedIds.forEach(id => delStore.delete(id));
+      window.showToast(`Đã đồng bộ ${syncedIds.length} đơn hàng tạo lúc mất mạng lên máy chủ!`, 'success', 3200);
+    }
+  } catch (e) { console.error("Lỗi đồng bộ Orders:", e); }
 };
 
 window.syncOfflineCheckins = async function() {
-    if (!navigator.onLine || !idbDb) return;
-    try {
-        const tx = idbDb.transaction(["offlineCheckins"], "readonly");
-        const store = tx.objectStore("offlineCheckins");
-        const request = store.getAll();
-        
-        request.onsuccess = async () => {
-            const offlineItems = request.result || [];
-            if (offlineItems.length === 0) return;
+  if (!navigator.onLine || !idbDb) return;
+  try {
+    const offlineItems = await new Promise((resolve) => {
+      const tx = idbDb.transaction(["offlineCheckins"], "readonly");
+      const req = tx.objectStore("offlineCheckins").getAll();
+      req.onsuccess = () => resolve(req.result || []);
+      req.onerror = () => resolve([]);
+    });
+    if (offlineItems.length === 0) return;
 
-            const batch = writeBatch(db);
-            let syncedIds = [];
+    const batch = writeBatch(db);
+    const syncedIds = [];
+    offlineItems.forEach(checkin => {
+      const docRef = doc(db, "checkins", String(checkin.id));
+      batch.set(docRef, { ...checkin, syncedAt: serverTimestamp() }, { merge: true });
+      syncedIds.push(checkin.id);
+    });
 
-            offlineItems.forEach(checkin => {
-                const docRef = doc(collection(db, "checkins")); // Tạo ID tự động
-                batch.set(docRef, { ...checkin, syncedAt: serverTimestamp() });
-                syncedIds.push(checkin.id);
-            });
+    await batch.commit();
 
-            await batch.commit();
+    const delTx = idbDb.transaction(["offlineCheckins"], "readwrite");
+    const delStore = delTx.objectStore("offlineCheckins");
+    syncedIds.forEach(id => delStore.delete(id));
+  } catch (e) { console.error("Lỗi đồng bộ Checkins:", e); }
+};
 
-            const delTx = idbDb.transaction(["offlineCheckins"], "readwrite");
-            const delStore = delTx.objectStore("offlineCheckins");
-            syncedIds.forEach(id => delStore.delete(id));
-        };
-    } catch (e) { console.error("Lỗi đồng bộ Checkins:", e); }
+if (!window._dmsOnlineSyncBound) {
+  window._dmsOnlineSyncBound = true;
+  window.addEventListener('online', () => {
+    window.syncOfflineOrders();
+    window.syncOfflineCheckins();
+  });
+}
 };async function savePromotionsToLocalCache(list) {
     if (!idbDb) await initIndexedDB();
     return new Promise((resolve, reject) => {
@@ -2245,19 +2307,18 @@ async function loadProductsFromLocalCache() {
     });
   }
 
-  async function cleanupExpiredOrdersOptimized() {
+ async function cleanupExpiredOrdersOptimized() {
+    const { todayStr, todayUtcMs } = window.getVnTodayAndMonth();
     const lastCleanup = localStorage.getItem('dms_last_cleanup_date');
-    const todayStr = new Date().toISOString().slice(0, 10);
     if (lastCleanup === todayStr) return;
 
     try {
-     // Đặt ngưỡng thời gian dọn dẹp là 60 ngày trước
-const pastDate = new Date(Date.now() - (60 * 24 * 60 * 60 * 1000));
-const thresholdDateStr = pastDate.toISOString().slice(0, 10);
+      const pastDate = new Date(todayUtcMs - (60 * 24 * 60 * 60 * 1000));
+      const thresholdDateStr = `${pastDate.getUTCFullYear()}-${String(pastDate.getUTCMonth() + 1).padStart(2, '0')}-${String(pastDate.getUTCDate()).padStart(2, '0')}`;
 
       const q = query(collection(db, "orders"), where("ngayCtu", "<", thresholdDateStr), limit(50));
       const snap = await getDocs(q);
-      
+
       if (!snap.empty) {
         const batch = writeBatch(db);
         snap.forEach(d => batch.delete(d.ref));
@@ -3048,7 +3109,7 @@ try {
                 localStorage.setItem("dms_last_sync_ctkm", new Date().toISOString());
                 window.promotionsLoaded = true;
                 
-                if (typeof drawCtkmUI === 'function' && currentTab === 'ctkm') drawCtkmUI();
+                if (typeof window.drawCtkmUI === 'function' && currentTab === 'ctkm') window.drawCtkmUI();
             }
         }
     });
@@ -3321,8 +3382,10 @@ window.handleLogout = async function() {
       feedbacksList = [];
       window.fleetVehicles = [];
       window.fleetLogs = [];
+      window.fleetDrivers = [];
       window._fleetVehiclesLoaded = false;
       window._fleetLogsLoaded = false;
+      window._fleetDriversLoaded = false;
       window._fleetLoaded = false;
       window._fleetAlertTotalCount = 0;
       window.monthlyVisitLogs = [];
@@ -3734,10 +3797,14 @@ window.selectStoreDirectly = async function(storeId, event) {
           .then(() => bumpStoresVersion(false))
           .catch(e => console.log("Lưu tạm GPS", e));
         
+        if (navigator.onLine) {
         addDoc(collection(db, "checkins"), {
           ...checkinPayload,
           createdAt: serverTimestamp()
-        }).catch(e => console.log("Lưu check-in offline", e));
+        }).catch(() => window.saveOfflineCheckinLocal(checkinPayload));
+      } else {
+        window.saveOfflineCheckinLocal(checkinPayload);
+      }
 
         const storeIndex = stores.findIndex(s => String(s.id) === String(targetStore.id));
         if (storeIndex > -1) {
@@ -3961,7 +4028,7 @@ window.selectStoreDirectly = async function(storeId, event) {
     window.updateCartDetail(prdId, field, newVal);
   };
 
-  window.removeCartItemCompletely = function(prdId) {
+ window.removeCartItemCompletely = function(prdId) {
     if (currentCart[prdId]) {
       currentCart[prdId] = { qty: 0, kien: 0, le: 0 };
     }
@@ -3969,6 +4036,29 @@ window.selectStoreDirectly = async function(storeId, event) {
     updateCartTotalsUI();
     filterSalesProducts();
     triggerHaptic(20);
+  };
+
+  window.updateModalCartDetail = function(prdId, field, val) {
+    window.updateCartDetail(prdId, field, val);
+    const safeK = getSafeKey(prdId);
+    const c = currentCart[prdId] || { le: 0, kien: 0 };
+    document.querySelectorAll(`.modal-input-le-${safeK}`).forEach(el => {
+      if (document.activeElement !== el) el.value = (c.le === 0 ? '' : c.le);
+    });
+    document.querySelectorAll(`.modal-input-kien-${safeK}`).forEach(el => {
+      if (document.activeElement !== el) el.value = (c.kien === 0 ? '' : c.kien);
+    });
+  };
+
+  window.adjustModalCartQty = function(prdId, field, delta) {
+    if (!currentCart[prdId]) currentCart[prdId] = { qty: 0, kien: 0, le: 0 };
+    const newVal = Math.max(0, (Number(currentCart[prdId][field]) || 0) + delta);
+    const safeK = getSafeKey(prdId);
+    const cls = field === 'le' ? `.modal-input-le-${safeK}` : `.modal-input-kien-${safeK}`;
+    document.querySelectorAll(cls).forEach(el => {
+      el.value = (newVal === 0 ? '' : newVal);
+    });
+    window.updateModalCartDetail(prdId, field, newVal);
   };
 
   window.debounceFilterSalesCustomers = function(val) {
@@ -6025,11 +6115,7 @@ window.openOrderDetailsModal = function(orderId) {
     const storeIdStr = String(activeVisitedStore.id);
     const storeCodeStr = String(activeVisitedStore.code || '').trim();
 
-    const now = new Date();
-    const yyyy = now.getFullYear();
-    const mm = String(now.getMonth() + 1).padStart(2, '0');
-    const dd = String(now.getDate()).padStart(2, '0');
-    const todayStr = `${yyyy}-${mm}-${dd}`;
+    const { todayStr } = window.getVnTodayAndMonth();
 
     const currentOrders = orders.filter(o => {
       const matchId = String(o.storeId || '') === storeIdStr;
@@ -6220,79 +6306,49 @@ window.openCurrentCartModal = function() {
   }
 
 window.getNextSoCtuWithRetry = async function(retries = 3, delay = 100) {
-    const counterRef = doc(db, "systemCounters", "globalSoCtuMaster");
-    
-    // Kiểm tra xem thiết bị có đang kết nối mạng không (navigator.onLine)
-    const isOnline = navigator.onLine;
+  const counterRef = doc(db, "systemCounters", "globalSoCtuMaster");
 
-    // --- TRƯỜNG HỢP 1: ĐANG OFFLINE (MẤT MẠNG) ---
-    if (!isOnline) {
-        let maxExisting = 0;
-        if (typeof orders !== 'undefined' && Array.isArray(orders)) {
-            orders.forEach(o => {
-                // Chỉ quét các số ctu offline cũ của chính nhân viên này để tính tiếp
-                let num = Number(String(o.soCtu || '').split('-')[0].replace(/[^0-9]/g, ''));
-                if (!isNaN(num) && num > maxExisting) {
-                    maxExisting = num;
-                }
-            });
-        }
-        let nextVal = maxExisting + 1;
-        if (nextVal > 900000) nextVal = 1;
-        
-        // GẮN MÃ NHÂN VIÊN KHI OFFLINE ĐỂ TRIỆT TIÊU HOÀN TOÀN RỦI RO TRÙNG LẶP GIỮA CÁC SALES
-        const currentSalesCode = (typeof currentUser !== 'undefined' && currentUser && currentUser.code) ? currentUser.code : 'OFF';
-        return `${nextVal}-${currentSalesCode}`;
+  const getLocalMaxSoCtu = () => {
+    let maxVal = 0;
+    if (typeof orders !== 'undefined' && Array.isArray(orders)) {
+      orders.forEach(o => {
+        const num = parseInt(String(o.soCtu || '0').split('-')[0].replace(/[^0-9]/g, ''), 10);
+        if (!isNaN(num) && num > maxVal && num <= 900000) maxVal = num;
+      });
     }
+    return maxVal;
+  };
 
-    // --- TRƯỜNG HỢP 2: ĐANG ONLINE (CÓ MẠNG) ---
-    for (let attempt = 0; attempt < retries; attempt++) {
-        try {
-            const newSoCtu = await runTransaction(db, async (transaction) => {
-                const counterDoc = await transaction.get(counterRef);
-                
-                let maxExisting = 0;
-                if (typeof orders !== 'undefined' && Array.isArray(orders)) {
-                    orders.forEach(o => {
-                        let num = Number(String(o.soCtu || '').split('-')[0].replace(/[^0-9]/g, ''));
-                        if (!isNaN(num) && num > maxExisting) {
-                            maxExisting = num;
-                        }
-                    });
-                }
+  // OFFLINE: Trả về số nguyên tạm (không trộn kiểu String để không hỏng sort Firestore)
+  if (!navigator.onLine) {
+    let nextVal = getLocalMaxSoCtu() + 1;
+    if (nextVal > 900000) nextVal = 1;
+    return nextVal;
+  }
 
-                let counterVal = counterDoc.exists() ? Number(counterDoc.data().value || 0) : 0;
-                let baseVal = Math.max(counterVal, maxExisting);
-                let currentValue = baseVal + 1;
-                
-                if (currentValue > 900000) {
-                    currentValue = 1;
-                }
-
-                transaction.set(counterRef, { value: currentValue }, { merge: true });
-                return currentValue;
-            });
-            
-            // ONLINE: TRẢ VỀ SỐ NGUYÊN THUẦN TÚY (Ví dụ: 266, 267...) KHÔNG DÍNH MÃ NHÂN VIÊN
-            return newSoCtu;
-            
-        } catch (err) {
-            if (attempt === retries - 1) {
-                // Fallback an toàn nếu lỗi transaction mạng
-                let localMax = 0;
-                if (typeof orders !== 'undefined' && Array.isArray(orders)) {
-                    orders.forEach(o => {
-                        let num = Number(String(o.soCtu || '').split('-')[0].replace(/[^0-9]/g, ''));
-                        if (!isNaN(num) && num > localMax) localMax = num;
-                    });
-                }
-                let fallbackVal = localMax + 1;
-                if (fallbackVal > 900000) fallbackVal = 1;
-                return fallbackVal;
-            }
-            await new Promise(res => setTimeout(res, delay * Math.pow(2, attempt) + Math.random() * 50));
+  // ONLINE: Tin tuyệt đối counterDoc trên server để reset 900.000 -> 1 không bị RAM kéo ngược
+  for (let attempt = 0; attempt < retries; attempt++) {
+    try {
+      const newSoCtu = await runTransaction(db, async (transaction) => {
+        const counterDoc = await transaction.get(counterRef);
+        let baseVal = counterDoc.exists() ? Number(counterDoc.data().value || 0) : getLocalMaxSoCtu();
+        let currentValue = baseVal + 1;
+        if (currentValue > 900000 || currentValue < 1) {
+          currentValue = 1;
         }
+        transaction.set(counterRef, { value: currentValue }, { merge: true });
+        return currentValue;
+      });
+      return newSoCtu;
+    } catch (err) {
+      if (attempt === retries - 1) {
+        let fallbackVal = getLocalMaxSoCtu() + 1;
+        if (fallbackVal > 900000) fallbackVal = 1;
+        return fallbackVal;
+      }
+      await new Promise(res => setTimeout(res, delay * Math.pow(2, attempt) + Math.random() * 50));
     }
+  }
 };
   window.submitOrder = async function() {
     if (isSubmittingOrder) return;
@@ -6365,11 +6421,7 @@ window.getNextSoCtuWithRetry = async function(retries = 3, delay = 100) {
 
       const currentSalesString = `${currentUser.name}`;
       const currentCustomerString = `${activeVisitedStore.code || 'KH'} - ${activeVisitedStore.name}`;
-      const nowLocal = new Date();
-      const yyyy = nowLocal.getFullYear();
-      const mm = String(nowLocal.getMonth() + 1).padStart(2, '0');
-      const dd = String(nowLocal.getDate()).padStart(2, '0');
-      const todayStr = `${yyyy}-${mm}-${dd}`;
+      const { todayStr } = window.getVnTodayAndMonth();
 
       let assignedSoCtu;
       let orderUuid;
@@ -6418,6 +6470,11 @@ window.getNextSoCtuWithRetry = async function(retries = 3, delay = 100) {
       if (navigator.onLine) {
         await setDoc(docRef, orderData, { merge: true });
       } else {
+        await window.saveOfflineOrderLocal({
+          ...orderData,
+          createdAt: existingOrd ? existingOrd.createdAt : new Date().toISOString(),
+          isEditedOrder: Boolean(editingOrderId)
+        });
         setDoc(docRef, orderData, { merge: true }).catch(() => {});
       }
 
@@ -7933,7 +7990,7 @@ window.openCompanyGpsModal = function() {
     const distInfo = (globalCompanyGps.lat && globalCompanyGps.lng) ? `📍 ${globalCompanyGps.lat.toFixed(6)}, ${globalCompanyGps.lng.toFixed(6)}` : 'Chưa thiết lập';
 
     modalContainer.innerHTML = `
-      <div class="modal" style="display:flex; z-index:99999;" onclick="if(event.target === this) { this.innerHTML=''; this.classList.add('hidden'); }">
+      <div class="modal" style="display:flex; z-index:99999;" onclick="if(event.target === this) closeDynamicModal()">
         <div class="modal-content" style="max-width:400px; padding:22px; border-radius:18px;">
           <h3 style="font-size:16px; font-weight:800; color:var(--primary); margin-bottom:12px;"><i class="fa-solid fa-building"></i> Tọa Độ Trụ Sở Công Ty</h3>
           <div style="background:var(--panel-bg); border:1px solid var(--card-border); padding:12px; border-radius:10px; margin-bottom:16px;">
@@ -8362,7 +8419,6 @@ ${activeVisitedStore ? `
         </div>
 
         <div class="sogoc-filter-card">
-          <div class="sogoc-filter-card">
           <!-- Chọn Từ ngày - Đến ngày kiểu ngân hàng (mặc định Hôm nay) -->
           <div style="display:flex; align-items:center; gap:6px;">
             <div class="sogoc-date-grid" style="flex:1;">
@@ -8521,17 +8577,17 @@ else if (tab === 'ctkm') {
           const btn = document.getElementById(`ctkmModeBtn_${k}`);
           if (btn) btn.className = (k === mode) ? 'sales-seg-btn active' : 'sales-seg-btn';
         });
-        drawCtkmUI();
+        window.drawCtkmUI();
     };
 
     window.debounceFilterCtkm = function(keyword) {
         window._ctkmSearchKey = keyword;
         clearTimeout(ctkmSearchTimer);
         ctkmSearchTimer = setTimeout(() => {
-            drawCtkmUI();
+            window.drawCtkmUI();
         }, 200); 
     };
-const drawCtkmUI = () => {
+window.drawCtkmUI = () => {
         const container = document.getElementById('ctkmDynamicContentArea');
         if (!container) return;
 
@@ -8681,7 +8737,7 @@ const drawCtkmUI = () => {
             if (metaSnap.exists()) {
                 localStorage.setItem("localCtkmVersion", metaSnap.data().version);
             }
-            if (typeof drawCtkmUI === 'function') drawCtkmUI();
+            if (typeof window.drawCtkmUI === 'function') window.drawCtkmUI();
             alert("✅ Đã cập nhật CTKM mới nhất thành công!");
         } catch (e) {
             alert("Lỗi tải lại CTKM: " + e.message);
@@ -8721,7 +8777,7 @@ const drawCtkmUI = () => {
     `;
 
     // Dữ liệu đã được nạp sẵn vào "DNA" từ hàm loadMasterDataOptimized, chỉ việc vẽ ra:
-    drawCtkmUI();
+    window.drawCtkmUI();
   }
   else if (tab === 'gocSales') {
       renderGocSalesTab(container);
@@ -9553,19 +9609,7 @@ window.forceRefreshKpiAnalytics = async function() {
           return defaultOpen;
         };
         
-        window.toggleOrderAccordion = function(accId) {
-          const el = document.getElementById(accId);
-          const iconEl = document.getElementById(`icon_${accId}`);
-          if (!el) return;
-          if (el.classList.contains('hidden')) {
-            el.classList.remove('hidden');
-            if (iconEl) iconEl.style.transform = 'rotate(180deg)';
-          } else {
-            el.classList.add('hidden');
-            if (iconEl) iconEl.style.transform = 'rotate(0deg)';
-          }
-        };
-
+        
         bodyContainer.innerHTML = `
           <!-- THANH HIỂN THỊ THỨ / NGÀY / THÁNG / NĂM CHI TIẾT -->
           <div style="background:rgba(37, 99, 235, 0.06); border:1px solid rgba(37, 99, 235, 0.2); border-radius:12px; padding:10px 14px; display:flex; flex-direction:column; gap:4px; margin-bottom:14px;">
@@ -11855,7 +11899,7 @@ if (window._chiTieuTargetSalesCode === '' && salesUsersList.length > 0) {
 
                 <!-- BẢNG PHÂN TÍCH CHỒNG CHÉO & BỎ SÓT -->
                 <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; margin-bottom: 20px;">
-                    <div style="background: ${conflictRoutes.length > 0 ? 'rgba(225, 29, 72, 0.05)' : 'rgba(16, 185, 129, 0.05)'}; border: 1px solid${conflictRoutes.length > 0 ? 'var(--rose)' : 'var(--emerald)'}; padding: 12px; border-radius: 12px;">
+                    <div style="background: ${conflictRoutes.length > 0 ? 'rgba(225, 29, 72, 0.05)' : 'rgba(16, 185, 129, 0.05)'}; border: 1px solid ${conflictRoutes.length > 0 ? 'var(--rose)' : 'var(--emerald)'}; padding: 12px; border-radius: 12px;">
                         <div style="font-size: 13px; font-weight: 900; color: ${conflictRoutes.length > 0 ? 'var(--rose)' : 'var(--emerald)'}; margin-bottom: 8px;">
                             ${conflictRoutes.length > 0 ? '<i class="fa-solid fa-triangle-exclamation"></i> CẢNH BÁO TRÙNG TUYẾN' : '<i class="fa-solid fa-shield-check"></i> ĐANG ĐỘC QUYỀN'}
                         </div>
@@ -12041,29 +12085,8 @@ window.forceRefreshKpi = async function() {
         // Giải quyết triệt để lỗi "0 tại quầy" mà không cần qua tab Khách Hàng
         // ==========================================
         try {
-            const lastGpsSync = localStorage.getItem('dms_last_gps_refresh') || "2000-01-01T00:00:00.000Z";
-            const qStore = query(collection(db, "stores"), where("pinnedAt", ">", lastGpsSync));
-            const storeSnap = await getDocs(qStore);
-            let storeUpdated = false;
-
-            storeSnap.forEach(docSnap => {
-                const serverData = docSnap.data();
-                const sId = String(serverData.id || docSnap.id);
-                const localStore = stores.find(s => String(s.id) === sId);
-
-                if (localStore) {
-                    localStore.lat = serverData.lat || 0;
-                    localStore.lng = serverData.lng || 0;
-                    storeUpdated = true;
-                } else {
-                    stores.push(serverData);
-                    storeUpdated = true;
-                }
-            });
-
-            if (storeUpdated) {
-                localStorage.setItem('dms_last_gps_refresh', new Date().toISOString());
-                if (typeof saveStoresToLocalCache === 'function') await saveStoresToLocalCache(stores);
+            if (typeof syncStoresRealtime === 'function') {
+              await syncStoresRealtime();
             }
         } catch (gpsErr) {
             console.warn("Lỗi đồng bộ GPS ngầm:", gpsErr);
@@ -13053,7 +13076,7 @@ const isAdminOrManager = Boolean(isRealManager || (currentUser && currentUser.ro
                                     <span style="color:${pctColor}; font-size:15px; font-weight:900;">${pctDisplay}%</span>
                                 </div>
                                 <div style="width: 100%; height: 8px; background: rgba(0,0,0,0.06); border-radius: 4px; overflow: hidden; box-shadow: inset 0 1px 2px rgba(0,0,0,0.05); position:relative;">
-                                    <div style="position:absolute; top:0; left:0; height: 100%; width: ${barW}\%; background:${barColor}; border-radius: 4px; transition: width 1s cubic-bezier(0.4, 0, 0.2, 1);"></div>
+                                    <div style="position:absolute; top:0; left:0; height: 100%; width: ${barW}%; background:${barColor}; border-radius: 4px; transition: width 1s cubic-bezier(0.4, 0, 0.2, 1);"></div>
                                 </div>
                             </div>
                         `;
@@ -13184,7 +13207,7 @@ window._activeGroupedKPI = activeGrouped;
                         <div style="font-size:18px; font-weight:900; color:${finalColorClass};">${finalPctDisplay}</div>
                      </div>
                      <div style="width: 100%; height: 7px; background: rgba(0,0,0,0.06); border-radius: 4px; overflow: hidden; position: relative;">
-                        <div style="position: absolute; top: 0; left: 0; height: 100%; width: ${finalBarWidth}\%; background:${finalBarColor}; border-radius: 4px; transition:width 0.5s;"></div>
+                        <div style="position: absolute; top: 0; left: 0; height: 100%; width: ${finalBarWidth}%; background:${finalBarColor}; border-radius: 4px; transition:width 0.5s;"></div>
                      </div>
                 </div>
               ` : ''}
@@ -14850,16 +14873,19 @@ window.addMkpiSku = function(cIdx, skuCode, skuName) {
 
 // Thay thế hàm handleMkpiSkuInput cũ để FORMAT CÓ DẤU CHẤM
 window.handleMkpiSkuInput = function(cIdx, sIdx, el) {
-  // el chính là ô input được truyền vào từ từ khóa 'this'
+  if (!el) return;
+  const cursor = el.selectionStart || 0;
+  const oldLen = el.value.length;
   const cleanVal = el.value.replace(/[^0-9]/g, '');
   const numVal = Number(cleanVal) || 0;
-  
+
   window._masterKpiState.companies[cIdx].focusSkus[sIdx].qty = numVal;
-  
-  // Format lại có dấu chấm và hiển thị ra UI
+
   const formatted = numVal > 0 ? numVal.toLocaleString('en-US') : '';
-  if (el.value.replace(/,/g, '') !== cleanVal) {
-      el.value = formatted;
+  if (el.value !== formatted) {
+    el.value = formatted;
+    const newPos = Math.max(0, cursor + (formatted.length - oldLen));
+    try { el.setSelectionRange(newPos, newPos); } catch (e) {}
   }
 };
 window.renderMkpiSkuList = function(cIdx) {
@@ -15387,15 +15413,38 @@ window.validateAndSaveMasterKpiToDatabase = async function() {
         });
      });
 
-     // Xóa chỉ tiêu tháng này của những Sales KHÔNG được tick chọn
+     // Kiểm tra nếu có Sales bị bỏ tick mà tháng này đang có chỉ tiêu thì hỏi xác nhận trước khi xóa
      const allSalesUsers = typeof users !== 'undefined' ? users.filter(u => u.role === 'sales') : [];
      const unselectedSales = allSalesUsers.filter(u => !window._masterKpiState.selectedSalesCodes.includes(u.code));
-     unselectedSales.forEach(u => {
-        const safeUnCode = String(u.code || '').replace(/[\/\\]/g, '_');
-        if (safeUnCode) {
-           batch.delete(doc(db, "monthlyTargets", `tgt_${safeUnCode}_${window._chiTieuTargetMonth}`));
-        }
-     });
+     if (unselectedSales.length > 0) {
+       const existingSnap = await getDocs(query(collection(db, "monthlyTargets"), where("month", "==", window._chiTieuTargetMonth)));
+       const existingCodes = new Set();
+       existingSnap.forEach(d => {
+         const data = d.data();
+         if (data && data.salesCode && ((data.items && data.items.length > 0) || (data.companyRevenues && Object.keys(data.companyRevenues).length > 0))) {
+           existingCodes.add(data.salesCode);
+         }
+       });
+       const willDeleteSales = unselectedSales.filter(u => existingCodes.has(u.code));
+       if (willDeleteSales.length > 0) {
+         const namesList = willDeleteSales.map(u => `[${u.code}] ${u.name}`).join(', ');
+         const confirmRemove = await window.showCustomConfirm(
+           "Xác Nhận Gỡ Chỉ Tiêu Sales Không Được Chọn",
+           `Có ${willDeleteSales.length} nhân viên không được tick chọn nhưng đang có KPI tháng ${window._chiTieuTargetMonth}:\n${namesList}\n\nBạn có muốn XÓA chỉ tiêu của các nhân viên này không?`,
+           "fa-triangle-exclamation",
+           "Xóa KPI của họ",
+           "Giữ nguyên KPI cũ của họ"
+         );
+         if (confirmRemove) {
+           willDeleteSales.forEach(u => {
+             const safeUnCode = String(u.code || '').replace(/[\/\\]/g, '_');
+             if (safeUnCode) {
+               batch.delete(doc(db, "monthlyTargets", `tgt_${safeUnCode}_${window._chiTieuTargetMonth}`));
+             }
+           });
+         }
+       }
+     }
 
      await batch.commit();
 
@@ -17166,7 +17215,7 @@ window.renderGpsAuditContent = function() {
         existingBody.innerHTML = reportHtml;
     } else {
         modalContainer.innerHTML = `
-            <div class="modal" style="display:flex; z-index:999999;" onclick="if(event.target === this) { this.innerHTML=''; this.classList.add('hidden'); }">
+            <div class="modal" style="display:flex; z-index:999999;" onclick="if(event.target === this) closeDynamicModal()">
                 <div class="modal-content fullscreen-modal" style="padding: 0 !important; background: var(--bg-dark); overflow: hidden;">
                     <div style="background: var(--card-bg); padding: 12px 18px; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--card-border);">
                         <h3 style="font-size: 16px; font-weight: 800; color: var(--text-main); margin: 0; display:flex; align-items:center; gap:8px;">
