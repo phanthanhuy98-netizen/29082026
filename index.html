@@ -22792,7 +22792,13 @@ window.isFleetAdmin = function() {
 };
 
 window.getFleetActorInfo = function() {
-  const uid = (typeof auth !== 'undefined' && auth?.currentUser?.uid) || currentUser?.uid || '';
+  let uid = '';
+  try { if (typeof auth !== 'undefined' && auth?.currentUser?.uid) uid = auth.currentUser.uid; } catch (e) {}
+  if (!uid) {
+    try { if (typeof getAuth === 'function' && getAuth()?.currentUser?.uid) uid = getAuth().currentUser.uid; } catch (e) {}
+  }
+  if (!uid && currentUser?.uid) uid = currentUser.uid;
+
   const vnNow = new Date(Date.now() + 7 * 3600000);
   const { todayStr } = window.getVnTodayAndMonth();
   const timeVn = `${String(vnNow.getUTCHours()).padStart(2,'0')}:${String(vnNow.getUTCMinutes()).padStart(2,'0')} ${String(vnNow.getUTCDate()).padStart(2,'0')}/${String(vnNow.getUTCMonth()+1).padStart(2,'0')}/${vnNow.getUTCFullYear()}`;
@@ -22921,20 +22927,25 @@ window.appendFleetAuditToBatch = function(batch, { action, entityType, entityId,
 };
 
 // Hộp thoại bắt buộc nhập Lý Do khi Sửa / Xóa / Mở khóa (nằm trên mọi modal)
-window.promptFleetAuditReason = function({ title = 'Xác Nhận Thao Tác', message = '', confirmLabel = 'Xác nhận', btnClass = 'btn-amber', placeholder = 'Nhập lý do cụ thể (tối thiểu 5 ký tự)...', minLen = 5 }) {
+window.promptFleetAuditReason = function({ title = 'Xác Nhận Thao Tác', message = '', confirmLabel = 'Xác nhận', btnClass = 'btn-amber', placeholder = 'Nhập lý do cụ thể...', minLen = 5, optionalForAdmin = false }) {
   return new Promise(resolve => {
     document.getElementById('fleetReasonModalWrap')?.remove();
+    const isOpt = optionalForAdmin && window.isFleetAdmin();
+    const effMin = isOpt ? 0 : minLen;
+
     const wrap = document.createElement('div');
     wrap.id = 'fleetReasonModalWrap';
     wrap.innerHTML = `
-      <div class="modal" style="display:flex; z-index:9999999; background:rgba(15,23,42,0.62);">
-        <div class="modal-content" style="max-width:440px; padding:18px; border-radius:16px;">
+      <div style="position:fixed; inset:0; z-index:9999999; background:rgba(15,23,42,0.62); display:flex; align-items:center; justify-content:center; padding:14px; box-sizing:border-box;">
+        <div style="background:var(--card-bg,#fff); color:var(--text-main,#0f172a); width:100%; max-width:440px; padding:18px; border-radius:16px; box-shadow:0 20px 50px rgba(0,0,0,0.28); border:1px solid var(--card-border,#e2e8f0);">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
             <h3 style="font-size:15.5px; font-weight:900; color:var(--text-main); margin:0;"><i class="fa-solid fa-shield-halved" style="color:#D97706;"></i> ${window.escHtml(title)}</h3>
             <button type="button" id="frCancelX" class="sales-ghost-btn" style="padding:3px 8px;">✖</button>
           </div>
           ${message ? `<div style="font-size:12.5px; color:var(--text-muted); line-height:1.45; margin-bottom:10px; white-space:pre-line;">${window.escHtml(message)}</div>` : ''}
-          <label style="font-size:11.5px; font-weight:800; color:#E11D48; display:block; margin-bottom:5px;">Lý do thực hiện</label>
+          <label style="font-size:11.5px; font-weight:800; color:${isOpt ? 'var(--text-muted)' : '#E11D48'}; display:block; margin-bottom:5px;">
+            ${isOpt ? 'Lý do thực hiện (tùy chọn với Admin, sẽ lưu vào Audit Log):' : 'Lý do thực hiện (bắt buộc — lưu vĩnh viễn vào Audit Log) *'}
+          </label>
           <textarea id="frReasonInput" rows="3" placeholder="${window.escHtml(placeholder)}" style="width:100%; box-sizing:border-box; margin:0; padding:10px; font-size:13.5px; border-radius:10px;"></textarea>
           <div id="frReasonErr" style="font-size:11.5px; color:#E11D48; font-weight:800; margin-top:5px; min-height:16px;"></div>
           <div style="display:flex; gap:8px; margin-top:8px;">
@@ -22954,12 +22965,12 @@ window.promptFleetAuditReason = function({ title = 'Xác Nhận Thao Tác', mess
     document.getElementById('frCancelBtn').onclick = () => closeWith(null);
     document.getElementById('frSubmitBtn').onclick = () => {
       const txt = (inp?.value || '').trim();
-      if (txt.length < minLen) {
-        if (err) err.innerText = `⚠️ Vui lòng nhập lý do rõ ràng (ít nhất ${minLen} ký tự).`;
+      if (effMin > 0 && txt.length < effMin) {
+        if (err) err.innerText = `⚠️ Vui lòng nhập lý do rõ ràng (ít nhất ${effMin} ký tự).`;
         inp?.focus();
         return;
       }
-      closeWith(txt);
+      closeWith(txt || 'Admin xác nhận thực hiện');
     };
   });
 };
@@ -23307,6 +23318,97 @@ window.restoreFleetTrashItem = async function(kind, itemId) {
     if (typeof playSystemSound === 'function') playSystemSound('success');
     alert(`✅ Đã khôi phục [${title}] thành công!`);
   } catch (err) { alert("⛔ Lỗi khôi phục: " + err.message); }
+};
+  window.deleteFleetLogItem = async function(logId, vehicleId = '') {
+  try {
+    const deletedLog = (window.fleetLogs || []).find(l => String(l.id) === String(logId));
+    if (!deletedLog) {
+      return alert("⚠️ Không tìm thấy phiếu này trong danh sách (có thể đã bị xóa trước đó). Bấm Làm mới để đồng bộ.");
+    }
+    const targetVehId = vehicleId || deletedLog.vehicleId || '';
+    const perm = typeof window.canUserModifyFleetLog === 'function'
+      ? window.canUserModifyFleetLog(deletedLog, 'delete')
+      : { allowed: window.isFleetAdmin() || window.isFleetHighLevel(), reason: 'Bạn không có quyền xóa phiếu này.' };
+    if (!perm.allowed) return alert('⛔ ' + perm.reason);
+
+    const dateTxt = typeof formatDateDDMMYYYY === 'function' ? formatDateDDMMYYYY(deletedLog.checkDate) : (deletedLog.checkDate || '');
+    const reason = typeof window.promptFleetAuditReason === 'function'
+      ? await window.promptFleetAuditReason({
+          title: `Xóa Phiếu [${deletedLog.plateNumber || ''}]`,
+          message: `Phiếu [${deletedLog.logType || ''}] ngày ${dateTxt} (${Number(deletedLog.cost || 0).toLocaleString('en-US')} đ) sẽ được chuyển vào Thùng rác (Admin có thể khôi phục lại bất kỳ lúc nào).`,
+          confirmLabel: '🗑️ Xóa vào Thùng rác',
+          btnClass: 'btn-red',
+          placeholder: 'VD: Phiếu test / Nhập nhầm biển số...',
+          optionalForAdmin: true
+        })
+      : ((await window.showCustomConfirm("Xóa Phiếu", `Xóa phiếu [${deletedLog.plateNumber}] ngày ${dateTxt}?`, "fa-trash", "Xóa", "Hủy")) ? 'Admin xóa phiếu' : null);
+
+    if (!reason) return;
+
+    const actor = typeof window.getFleetActorInfo === 'function'
+      ? window.getFleetActorInfo()
+      : { uid: currentUser?.uid || '', code: currentUser?.code || '', name: currentUser?.name || '' };
+
+    const remaining = (window.fleetLogs || []).filter(l => String(l.id) !== String(logId) && l.vehicleId === targetVehId && !l.isDeleted);
+    const newest = remaining[0] || null;
+    const v = (window.fleetVehicles || []).find(x => x.id === targetVehId);
+    const nowIso = new Date().toISOString();
+
+    const vehPatch = {
+      lastCheckDate: newest?.checkDate || '',
+      lastLogType: newest?.logType || '',
+      lastCheckIssues: newest ? {
+        failItems: (newest.checklist || []).filter(c => c.result === 'fail').map(c => c.label),
+        watchItems: (newest.checklist || []).filter(c => c.result === 'watch').map(c => c.label),
+        checkDate: newest.checkDate || ''
+      } : { failItems: [], watchItems: [], checkDate: '' },
+      updatedAt: nowIso
+    };
+    if (v && Number(deletedLog.meterReading || 0) >= Number(v.currentMeter || 0) && remaining.length > 0) {
+      vehPatch.currentMeter = remaining.reduce((m, l) => Math.max(m, Number(l.meterReading || 0)), Number(v.lastMaintMeter || 0));
+    }
+    if (deletedLog.logType === 'Phạt nguội / Vi phạm GT') {
+      vehPatch.unpaidFinesCount = remaining.filter(l => l.logType === 'Phạt nguội / Vi phạm GT' && l.fineStatus !== 'paid').length;
+    }
+
+    const batch = writeBatch(db);
+    batch.update(doc(db, "fleetLogs", deletedLog.id), {
+      isDeleted: true,
+      deletedByUid: actor.uid || '',
+      deletedByCode: actor.code || '',
+      deletedByName: actor.name || '',
+      deletedAt: nowIso,
+      deleteReason: reason,
+      updatedAt: nowIso
+    });
+    if (v) batch.update(doc(db, "fleetVehicles", targetVehId), vehPatch);
+    if (typeof window.appendFleetAuditToBatch === 'function' && actor.uid) {
+      window.appendFleetAuditToBatch(batch, {
+        action: 'DELETE',
+        entityType: 'log',
+        entityId: deletedLog.id,
+        entityTitle: `${deletedLog.plateNumber || ''} • ${deletedLog.logType || ''} (${dateTxt})`,
+        diff: [{ field: 'cost', label: 'Phiếu bị xóa', before: `${Number(deletedLog.cost || 0).toLocaleString('en-US')} đ`, after: 'Đã đưa vào Thùng rác' }],
+        reason
+      });
+    }
+    await batch.commit();
+
+    window.fleetLogs = (window.fleetLogs || []).filter(l => String(l.id) !== String(logId));
+    if (v) Object.assign(v, vehPatch);
+    window.recalculateFleetAlertBadge();
+
+    const mc = document.getElementById('dynamicModalContainer');
+    if (mc && !mc.classList.contains('hidden') && mc.innerHTML.includes('Nhật Ký:')) {
+      openVehicleHistoryModal(targetVehId);
+    }
+    window.renderFleetActiveSubTab();
+    if (typeof playSystemSound === 'function') playSystemSound('success');
+    alert(`✅ Đã xóa phiếu [${deletedLog.plateNumber}] vào Thùng rác!`);
+  } catch (err) {
+    console.error("Lỗi deleteFleetLogItem:", err);
+    alert("⛔ Lỗi xóa phiếu: " + (err?.message || err));
+  }
 };
 window.exportFleetExcel = function() {
   if (!window.isFleetHighLevel()) return alert("⛔ Chỉ Admin hoặc Manager mới có quyền xuất Excel đội xe!");
