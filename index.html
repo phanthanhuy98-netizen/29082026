@@ -18395,7 +18395,12 @@ window.triggerUploadProductImage = function(prodCode) {
         updatedBy: currentUser.code || '',
         updatedAt: nowIso
       };
-
+      if (typeof window.uploadImageToCloudinary !== 'function') {
+    throw new Error("Không tìm thấy hàm uploadImageToCloudinary!");
+  }
+  const cloudUrl = await window.uploadImageToCloudinary(compressed.dataUrl, 'products');
+  payload.thumb = cloudUrl;
+  payload.storage = 'cloudinary';
       await setDoc(doc(db, "productImages", imgKey), payload, { merge: true });
 
       const newVer = Date.now();
@@ -18403,7 +18408,7 @@ window.triggerUploadProductImage = function(prodCode) {
       localStorage.setItem("dms_last_sync_prod_imgs", nowIso);
       await setDoc(doc(db, "systemMeta", "version"), { productImagesVersion: newVer }, { merge: true });
 
-      window.productImagesMap.set(imgKey, compressed.dataUrl);
+      window.productImagesMap.set(imgKey, cloudUrl);
       window._prodImgMapVer++;
 
       const cached = (await loadProductImagesFromLocalCache())
@@ -23801,32 +23806,51 @@ window.executeBulkProductImagesUpload = async function() {
   const targets = (window._bulkProdImgQueue || []).filter(x => x.checked && x.matched);
   if (targets.length === 0) return;
 
+  if (typeof window.uploadImageToCloudinary !== 'function') {
+    return alert("⛔ Không tìm thấy hàm uploadImageToCloudinary! Vui lòng kiểm tra lại cấu hình Cloudinary.");
+  }
+
   const btn = document.getElementById('btnExecBulkProdImgs');
   if (btn) btn.disabled = true;
 
   try {
     const nowIso = new Date().toISOString();
-    const compressedPayloads = [];
+    const uploadedPayloads = [];
+    const failedItems = [];
 
     for (let i = 0; i < targets.length; i++) {
-      if (btn) btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Đang nén ảnh ${i + 1}/${targets.length}...`;
       const item = targets[i];
-      const comp = await window.compressImageToBase64(item.file, 600, 0.72);
-      compressedPayloads.push({
-        code: item.matched.rootKey,
-        sampleCode: item.matched.codes[0] || item.matched.rootKey,
-        thumb: comp.dataUrl,
-        sizeKB: Number(comp.sizeKB),
-        isDeleted: false,
-        updatedBy: currentUser?.code || '',
-        updatedAt: nowIso
-      });
+      try {
+        if (btn) btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Đang nén & đẩy Cloudinary ${i + 1}/${targets.length}...`;
+        const comp = await window.compressImageToBase64(item.file, 600, 0.72);
+        const cloudUrl = await window.uploadImageToCloudinary(comp.dataUrl, 'products');
+
+        uploadedPayloads.push({
+          code: item.matched.rootKey,
+          sampleCode: item.matched.codes[0] || item.matched.rootKey,
+          thumb: cloudUrl,
+          storage: 'cloudinary',
+          sizeKB: Number(comp.sizeKB),
+          isDeleted: false,
+          updatedBy: currentUser?.code || '',
+          updatedAt: nowIso
+        });
+      } catch (itemErr) {
+        failedItems.push({
+          name: item.file?.name || item.matched.rootKey,
+          error: itemErr?.message || 'Lỗi tải ảnh'
+        });
+      }
     }
 
-    if (btn) btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Đang đồng bộ lên máy chủ...`;
+    if (uploadedPayloads.length === 0) {
+      throw new Error(failedItems[0]?.error || 'Không thể tải ảnh nào lên Cloudinary.');
+    }
 
-    for (let i = 0; i < compressedPayloads.length; i += 400) {
-      const chunk = compressedPayloads.slice(i, i + 400);
+    if (btn) btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Đang lưu ${uploadedPayloads.length} link ảnh vào hệ thống...`;
+
+    for (let i = 0; i < uploadedPayloads.length; i += 400) {
+      const chunk = uploadedPayloads.slice(i, i + 400);
       const batch = writeBatch(db);
       chunk.forEach(p => {
         batch.set(doc(db, "productImages", p.code), p, { merge: true });
@@ -23839,19 +23863,25 @@ window.executeBulkProductImagesUpload = async function() {
     localStorage.setItem("dms_last_sync_prod_imgs", nowIso);
     await setDoc(doc(db, "systemMeta", "version"), { productImagesVersion: newVer }, { merge: true });
 
-    compressedPayloads.forEach(p => window.productImagesMap.set(p.code, p.thumb));
+    uploadedPayloads.forEach(p => window.productImagesMap.set(p.code, p.thumb));
     window._prodImgMapVer++;
 
     const cached = await loadProductImagesFromLocalCache();
     const cacheMap = new Map(cached.map(x => [window.getProductImageKey(x.code), x]));
-    compressedPayloads.forEach(p => cacheMap.set(p.code, p));
+    uploadedPayloads.forEach(p => cacheMap.set(p.code, p));
     await saveProductImagesToLocalCache(Array.from(cacheMap.values()));
 
     closeBulkProdImgModal();
     if (typeof window.renderTabProdImgFilterBar === 'function') window.renderTabProdImgFilterBar();
     if (typeof filterTabProducts === 'function') filterTabProducts();
     if (typeof playSystemSound === 'function') playSystemSound('success');
-    alert(`✅ Đã tải lên & đồng bộ thành công ${compressedPayloads.length} bộ ảnh sản phẩm!`);
+
+    if (failedItems.length > 0) {
+      const errList = failedItems.slice(0, 5).map(f => `• ${f.name}: ${f.error}`).join('\n');
+      alert(`⚠️ Đã tải thành công ${uploadedPayloads.length}/${targets.length} ảnh lên Cloudinary.\n\nCó ${failedItems.length} ảnh bị lỗi:\n${errList}${failedItems.length > 5 ? '\n...' : ''}`);
+    } else {
+      alert(`✅ Đã tải lên Cloudinary & đồng bộ thành công ${uploadedPayloads.length} bộ ảnh sản phẩm!`);
+    }
   } catch (err) {
     if (btn) { btn.disabled = false; window.updateBulkProdImgActionBtn(); }
     alert("⛔ Lỗi tải ảnh hàng loạt: " + err.message);
