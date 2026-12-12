@@ -18786,19 +18786,15 @@ window.evaluateVehicleAlerts = function(v) {
   let meterDaysLeft = null;
   const meterLbl = v.type === 'forklift' ? 'Giờ máy' : 'KM (ODO)';
 
-  if (meterReminderDays > 0) {
-    if (!lastMeterUpdatedDate && curM === 0) {
-      alerts.push({ level: 'warning', kind: 'meter', text: `Chưa nhập ${meterLbl} lần đầu (chu kỳ ${meterReminderDays} ngày)` });
-    } else if (lastMeterUpdatedDate) {
-      nextMeterDueDate = window.addDaysToYmd(lastMeterUpdatedDate, meterReminderDays);
-      meterDaysLeft = window.parseFleetDaysLeft(nextMeterDueDate);
-      const warnBefore = meterReminderDays >= 30 ? 5 : 3;
-      if (meterDaysLeft !== null) {
-        if (meterDaysLeft < 0) {
-          alerts.push({ level: 'danger', kind: 'meter', text: `Quá hạn nhập ${meterLbl} ${Math.abs(meterDaysLeft)} ngày (chu kỳ ${meterReminderDays}ng)` });
-        } else if (meterDaysLeft <= warnBefore) {
-          alerts.push({ level: 'warning', kind: 'meter', text: meterDaysLeft === 0 ? `Đến hạn nhập ${meterLbl} hôm nay (chu kỳ ${meterReminderDays}ng)` : `Sắp đến hạn nhập ${meterLbl} (còn ${meterDaysLeft} ngày)` });
-        }
+  if (meterReminderDays > 0 && lastMeterUpdatedDate) {
+    nextMeterDueDate = window.addDaysToYmd(lastMeterUpdatedDate, meterReminderDays);
+    meterDaysLeft = window.parseFleetDaysLeft(nextMeterDueDate);
+    const warnBefore = meterReminderDays >= 30 ? 5 : 3;
+    if (meterDaysLeft !== null) {
+      if (meterDaysLeft < 0) {
+        alerts.push({ level: 'danger', kind: 'meter', text: `Quá hạn nhập ${meterLbl} ${Math.abs(meterDaysLeft)} ngày (chu kỳ ${meterReminderDays}ng)` });
+      } else if (meterDaysLeft <= warnBefore) {
+        alerts.push({ level: 'warning', kind: 'meter', text: meterDaysLeft === 0 ? `Đến hạn nhập ${meterLbl} hôm nay (chu kỳ ${meterReminderDays}ng)` : `Sắp đến hạn nhập ${meterLbl} (còn ${meterDaysLeft} ngày)` });
       }
     }
   }
@@ -19164,6 +19160,7 @@ window.openFleetMoreMenu = function() {
       <button class="sales-ghost-btn" style="width:100%;justify-content:flex-start;margin-bottom:6px;" onclick="document.getElementById('fleetMoreWrap').remove(); openFleetExpenseModal();"><i class="fa-solid fa-road" style="color:#7C3AED;"></i> Cầu đường (VETC) / Phạt nguội</button>
       ${isHighLevel ? `<button class="sales-ghost-btn" style="width:100%;justify-content:flex-start;margin-bottom:6px;" onclick="document.getElementById('fleetMoreWrap').remove(); openFleetHandoverModal();"><i class="fa-solid fa-handshake" style="color:#0284C7;"></i> Lập biên bản Bàn giao xe</button>` : ''}
       <div style="height:1px;background:var(--card-border);margin:6px 0;"></div>
+      ${isHighLevel ? `<button class="sales-ghost-btn" style="width:100%;justify-content:flex-start;margin-bottom:6px;" onclick="document.getElementById('fleetMoreWrap').remove(); openFleetMeterCycleSettingsModal();"><i class="fa-solid fa-sliders" style="color:#0284C7;"></i> Cài đặt chu kỳ nhắc KM (15/30ng)</button>` : ''}
       ${isHighLevel ? `<button class="sales-ghost-btn" style="width:100%;justify-content:flex-start;margin-bottom:6px;" onclick="document.getElementById('fleetMoreWrap').remove(); openVehicleFormModal();"><i class="fa-solid fa-truck-medical" style="color:#2563EB;"></i> Thêm xe mới</button>` : ''}
       ${isHighLevel ? `<button class="sales-ghost-btn" style="width:100%;justify-content:flex-start;margin-bottom:6px;" onclick="document.getElementById('fleetMoreWrap').remove(); openDriverFormModal();"><i class="fa-solid fa-id-card" style="color:#059669;"></i> Thêm tài xế / GPLX</button>` : ''}
       ${isHighLevel ? `<button class="sales-ghost-btn" style="width:100%;justify-content:flex-start;margin-bottom:6px;" onclick="document.getElementById('fleetMoreWrap').remove(); exportFleetExcel();"><i class="fa-solid fa-file-excel" style="color:#059669;"></i> Xuất Excel (4 Sheet TCO)</button>` : ''}
@@ -19307,6 +19304,129 @@ window.filterBulkMeterRows = function(queryVal, typeVal) {
   if (emptyEl) emptyEl.style.display = visible === 0 ? 'block' : 'none';
 };
 
+window.openFleetMeterCycleSettingsModal = function() {
+  if (!window.isFleetHighLevel()) return alert("⛔ Chỉ Admin hoặc Manager mới có quyền cài đặt chu kỳ nhắc KM!");
+  const vehs = (window.fleetVehicles || []).filter(v => !v.isDeleted);
+  const groups = [
+    { key: 'truck',    meta: window.getFleetVehicleTypeMeta('truck') },
+    { key: 'car',      meta: window.getFleetVehicleTypeMeta('car') },
+    { key: 'forklift', meta: window.getFleetVehicleTypeMeta('forklift') }
+  ];
+
+  const rowsHtml = groups.map(g => {
+    const list = vehs.filter(v => window.getFleetVehicleTypeMeta(v.type).key === g.key);
+    // Lấy giá trị chu kỳ phổ biến hiện tại của nhóm xe này
+    let curVal = g.meta.defaultMeterReminderDays;
+    if (list.length > 0) {
+      const sample = list[0];
+      if (sample.meterReminderDays !== undefined && sample.meterReminderDays !== null && sample.meterReminderDays !== '') {
+        curVal = Number(sample.meterReminderDays);
+      }
+    }
+    const unitHint = g.key === 'forklift' ? 'giờ máy' : 'KM (ODO)';
+    return `
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; padding:11px 12px; background:var(--bg-dark); border:1px solid var(--card-border); border-radius:11px;">
+        <div style="min-width:0; flex:1;">
+          <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+            <span style="background:${g.meta.bg}; color:${g.meta.color}; padding:2px 8px; border-radius:6px; font-size:11px; font-weight:900;">
+              <i class="fa-solid ${g.meta.icon}"></i> ${g.meta.shortLabel}
+            </span>
+            <b style="font-size:13.5px; color:var(--text-main);">${list.length} xe</b>
+          </div>
+          <div style="font-size:11.5px; color:var(--text-muted); margin-top:3px;">Chu kỳ nhắc cập nhật ${unitHint}</div>
+        </div>
+        <select id="mcCycle_${g.key}" style="width:142px; margin:0; padding:8px 10px; font-size:13px; font-weight:900; color:#0284C7; border-radius:8px; flex-shrink:0;">
+          <option value="15" ${curVal===15?'selected':''}>Mỗi 15 ngày</option>
+          <option value="30" ${curVal===30?'selected':''}>Mỗi 30 ngày</option>
+          <option value="0" ${curVal===0?'selected':''}>Tắt nhắc</option>
+        </select>
+      </div>
+    `;
+  }).join('');
+
+  const mc = document.getElementById('dynamicModalContainer');
+  if (!mc) return;
+  mc.innerHTML = `
+    <div class="modal" style="display:flex; z-index:999999;" onclick="if(event.target===this) closeDynamicModal()">
+      <div class="modal-content" style="max-width:470px; padding:18px; border-radius:16px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; border-bottom:1px solid var(--card-border); padding-bottom:10px;">
+          <h3 style="font-size:15.5px; font-weight:900; color:var(--primary); margin:0;">
+            <i class="fa-solid fa-sliders"></i> Cài Đặt Chu Kỳ Nhắc Nhập KM
+          </h3>
+          <button type="button" class="sales-ghost-btn" onclick="closeDynamicModal()" style="padding:4px 9px;">✖</button>
+        </div>
+
+        <div style="font-size:12px; color:var(--text-muted); line-height:1.45; margin-bottom:12px;">
+          Chọn chu kỳ áp dụng đồng loạt cho từng loại xe. Hệ thống chỉ nhắc khi xe đã nhập KM lần đầu và tới kỳ cập nhật.
+          <br><i>(Vẫn có thể chỉnh riêng lẻ từng chiếc trong <b>⋯ → Sửa hồ sơ xe</b>.)</i>
+        </div>
+
+        <div style="display:flex; flex-direction:column; gap:8px; margin-bottom:14px;">
+          ${rowsHtml}
+        </div>
+
+        <div style="display:flex; gap:8px;">
+          <button type="button" class="btn" style="flex:1; justify-content:center; padding:11px;" onclick="closeDynamicModal()">Hủy</button>
+          <button type="button" id="btnSaveMeterCycles" class="btn btn-blue" style="flex:1.8; justify-content:center; padding:11px; font-weight:900;" onclick="saveFleetMeterCycleByType()">
+            <i class="fa-solid fa-check-double"></i> Áp Dụng Toàn Đội
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+  mc.classList.remove('hidden');
+};
+
+window.saveFleetMeterCycleByType = async function() {
+  if (!window.isFleetHighLevel()) return alert("⛔ Không có quyền thực hiện!");
+  const cycleMap = {
+    truck: Number(document.getElementById('mcCycle_truck')?.value ?? 15),
+    car: Number(document.getElementById('mcCycle_car')?.value ?? 30),
+    forklift: Number(document.getElementById('mcCycle_forklift')?.value ?? 15)
+  };
+
+  // Cập nhật luôn giá trị mặc định cho các xe thêm mới sau này trong phiên
+  Object.keys(cycleMap).forEach(k => {
+    if (FLEET_VEHICLE_TYPE_META[k]) FLEET_VEHICLE_TYPE_META[k].defaultMeterReminderDays = cycleMap[k];
+  });
+
+  const vehs = (window.fleetVehicles || []).filter(v => !v.isDeleted);
+  const toUpdate = vehs.filter(v => {
+    const k = window.getFleetVehicleTypeMeta(v.type).key;
+    return Number(v.meterReminderDays ?? -1) !== cycleMap[k];
+  });
+
+  if (toUpdate.length === 0) {
+    closeDynamicModal();
+    return alert("✅ Toàn bộ xe đã khớp đúng chu kỳ bạn chọn.");
+  }
+
+  const btn = document.getElementById('btnSaveMeterCycles');
+  if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Đang áp dụng...'; }
+
+  try {
+    const nowIso = new Date().toISOString();
+    for (let i = 0; i < toUpdate.length; i += 400) {
+      const chunk = toUpdate.slice(i, i + 400);
+      const batch = writeBatch(db);
+      chunk.forEach(v => {
+        const k = window.getFleetVehicleTypeMeta(v.type).key;
+        batch.update(doc(db, "fleetVehicles", v.id), { meterReminderDays: cycleMap[k], updatedAt: nowIso });
+        v.meterReminderDays = cycleMap[k];
+      });
+      await batch.commit();
+    }
+    closeDynamicModal();
+    window.recalculateFleetAlertBadge();
+    window.renderFleetActiveSubTab();
+    if (typeof playSystemSound === 'function') playSystemSound('success');
+    const lbl = (d) => d > 0 ? `${d} ngày` : 'Tắt';
+    alert(`✅ Đã áp dụng chu kỳ cho ${toUpdate.length} xe!\n• Xe Tải: ${lbl(cycleMap.truck)}\n• Ô tô con: ${lbl(cycleMap.car)}\n• Xe Nâng: ${lbl(cycleMap.forklift)}`);
+  } catch (err) {
+    if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fa-solid fa-check-double"></i> Áp Dụng Toàn Đội'; }
+    alert("⛔ Lỗi lưu chu kỳ: " + err.message);
+  }
+};  
 window.openBulkMeterModal = function(focusVehicleId = '') {
   const list = (window.fleetVehicles || []).filter(v => !v.isDeleted && v.status !== 'inactive');
   if (list.length === 0) return alert("Chưa có xe nào đang hoạt động.");
@@ -19371,7 +19491,10 @@ window.openBulkMeterModal = function(focusVehicleId = '') {
       <div class="modal-content" style="max-width:600px; max-height:92vh; display:flex; flex-direction:column; padding:18px; border-radius:16px;">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-shrink:0;">
           <h3 style="font-size:16px;font-weight:900;margin:0;"><i class="fa-solid fa-gauge-high" style="color:var(--primary);"></i> Cập Nhật KM / Giờ Máy Nhanh</h3>
+          <div style="display:flex; gap:6px; align-items:center;">
+          ${window.isFleetHighLevel() ? `<button type="button" class="sales-ghost-btn" onclick="openFleetMeterCycleSettingsModal()" style="padding:4px 9px; color:#0284C7;" title="Cài chu kỳ 15/30 ngày theo loại xe"><i class="fa-solid fa-sliders"></i> Chu kỳ</button>` : ''}
           <button type="button" class="sales-ghost-btn" onclick="closeDynamicModal()" style="padding:4px 9px;">✖ Đóng</button>
+        </div>
         </div>
 
         <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:8px;flex-shrink:0;">
