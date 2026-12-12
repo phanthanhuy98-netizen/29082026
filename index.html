@@ -19479,7 +19479,7 @@ window.openBulkMeterModal = function(focusVehicleId = '', initialFilter = 'all')
       : (isMissing
         ? `<span style="background:rgba(2,132,199,0.1); color:#0369A1; padding:1px 6px; border-radius:5px; font-size:10.5px; font-weight:800;">Chưa khởi tạo ${v.type === 'forklift' ? 'giờ' : 'KM'} (chu kỳ ${ev.meterReminderDays}ng)</span>`
         : (ev.meterReminderDays > 0
-          ? `<span style="color:var(--text-muted); font-size:10.5px;">Chu kỳ ${ev.meterReminderDays}ng${ev.lastMeterUpdatedDate ? ` • Nhập cuối: ${formatDateDDMMYYYY(ev.lastMeterUpdatedDate)}` : ''}</span>`
+         ? `<span style="color:var(--text-muted); font-size:10.5px;">Chu kỳ ${ev.meterReminderDays}ng${ev.lastMeterUpdatedDate ? ` • Nhập cuối: ${formatDateDDMMYYYY(ev.lastMeterUpdatedDate)}${v.lastMeterUpdatedByName ? ` (${window.escHtml(v.lastMeterUpdatedByName)})` : ''}` : ''}</span>`
           : `<span style="color:var(--text-muted); font-size:10.5px;">Tắt nhắc định kỳ</span>`));
     const hint = isInit
       ? `<span style="color:#2563EB;font-weight:800;"> • Nhập lần đầu</span>`
@@ -19556,6 +19556,22 @@ window.openBulkMeterModal = function(focusVehicleId = '', initialFilter = 'all')
   }
 };
 
+window.formatFleetLogTimeHM = function(isoStr) {
+  if (!isoStr) return '';
+  const ms = Date.parse(isoStr);
+  if (isNaN(ms)) return '';
+  const vn = new Date(ms + 7 * 3600000);
+  return `${String(vn.getUTCHours()).padStart(2, '0')}:${String(vn.getUTCMinutes()).padStart(2, '0')}`;
+};
+
+window.formatFleetLogCreator = function(log) {
+  if (!log) return '—';
+  const code = String(log.inspectorCode || '').trim();
+  const name = String(log.inspectorName || '').trim();
+  if (code && name) return `[${code}] ${name}`;
+  return name || code || '—';
+};
+
 window.saveBulkMeters = async function() {
   const list = (window.fleetVehicles || []).filter(v => !v.isDeleted && v.status !== 'inactive');
   const updates = [], warnings = [];
@@ -19579,7 +19595,7 @@ window.saveBulkMeters = async function() {
     const finalMeter = meterChanged ? nv : cur;
     const isInitialBaseline = meterChanged && (Number(v.lastMaintMeter || 0) === 0);
     if (isInitialBaseline) initBaselineCount++;
-    updates.push({ v, finalMeter, meterChanged, isInitialBaseline });
+    updates.push({ v, oldMeter: cur, finalMeter, meterChanged, isInitialBaseline, unit: v.meterUnit || meta.meterUnit });
   }
 
   if (updates.length === 0) return alert("Chưa có xe nào thay đổi chỉ số hoặc tick chốt ngày.");
@@ -19592,25 +19608,51 @@ window.saveBulkMeters = async function() {
   if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Đang lưu...'; }
 
   try {
+    const actor = window.getFleetActorInfo();
     const nowIso = new Date().toISOString();
     const { todayStr } = window.getVnTodayAndMonth();
-    const batch = writeBatch(db);
-    updates.forEach(({ v, finalMeter, isInitialBaseline }) => {
-      const patch = { currentMeter: finalMeter, lastMeterUpdatedDate: todayStr, updatedAt: nowIso };
-      if (isInitialBaseline) {
-        patch.lastMaintMeter = finalMeter;
-        if (!v.lastMaintDate) patch.lastMaintDate = todayStr;
-      }
-      batch.update(doc(db, "fleetVehicles", v.id), patch);
-      Object.assign(v, patch);
-    });
-    await batch.commit();
+
+    // Chia 200 xe/lô (400 thao tác ghi: 1 cập nhật xe + 1 bản ghi Audit Log bất biến)
+    for (let i = 0; i < updates.length; i += 200) {
+      const chunk = updates.slice(i, i + 200);
+      const batch = writeBatch(db);
+      chunk.forEach(({ v, oldMeter, finalMeter, meterChanged, isInitialBaseline, unit }) => {
+        const patch = {
+          currentMeter: finalMeter,
+          lastMeterUpdatedDate: todayStr,
+          lastMeterUpdatedByCode: actor.code,
+          lastMeterUpdatedByName: actor.name,
+          updatedAt: nowIso
+        };
+        if (isInitialBaseline) {
+          patch.lastMaintMeter = finalMeter;
+          if (!v.lastMaintDate) patch.lastMaintDate = todayStr;
+        }
+        batch.update(doc(db, "fleetVehicles", v.id), patch);
+
+        if (typeof window.appendFleetAuditToBatch === 'function' && actor.uid) {
+          window.appendFleetAuditToBatch(batch, {
+            action: 'UPDATE',
+            entityType: 'vehicle',
+            entityId: v.id,
+            entityTitle: `${v.plateNumber} — ${v.name || ''}`,
+            diff: meterChanged
+              ? [{ field: 'currentMeter', label: 'Cập nhật KM nhanh', before: `${oldMeter.toLocaleString('en-US')} ${unit}`, after: `${finalMeter.toLocaleString('en-US')} ${unit}` }]
+              : [{ field: 'lastMeterUpdatedDate', label: 'Chốt ngày KM không đổi', before: v.lastMeterUpdatedDate ? formatDateDDMMYYYY(v.lastMeterUpdatedDate) : '(trống)', after: `${formatDateDDMMYYYY(todayStr)} (${finalMeter.toLocaleString('en-US')} ${unit})` }],
+            reason: meterChanged ? 'Cập nhật KM / Giờ máy nhanh' : 'Xác nhận chốt ngày (xe không phát sinh KM)'
+          });
+        }
+        Object.assign(v, patch);
+      });
+      await batch.commit();
+    }
+
     closeDynamicModal();
     window.recalculateFleetAlertBadge();
     window.renderFleetActiveSubTab();
     if (typeof playSystemSound === 'function') playSystemSound('success');
     const baseNote = initBaselineCount > 0 ? `\n(${initBaselineCount} xe nhập lần đầu đã tự đặt mốc bắt đầu BD lớn.)` : '';
-    alert(`✅ Đã cập nhật & chốt ngày đồng hồ cho ${updates.length} xe!${baseNote}`);
+    alert(`✅ Đã cập nhật, lưu dấu vết người nhập & ghi Audit Log cho ${updates.length} xe!${baseNote}`);
   } catch (err) {
     if (btn) { btn.disabled = false; btn.innerHTML = 'Lưu Tất Cả'; }
     alert("⛔ Lỗi lưu KM nhanh: " + err.message);
@@ -21121,7 +21163,7 @@ window.updateFleetLogsListOnly = function() {
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
           <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;"><b style="font-size:14px; color:var(--text-main);">${window.escHtml(log.plateNumber)}</b><span style="background:var(--prod-code-bg); color:var(--primary); padding:2px 8px; border-radius:6px; font-size:11.5px; font-weight:800;">${window.escHtml(log.logType)}</span></div>
           <div style="display:flex; align-items:center; gap:6px;">
-            <span style="font-size:12px; color:var(--text-muted); font-weight:700;">${formatDateDDMMYYYY(log.checkDate)}</span>
+            <span style="font-size:12px; color:var(--text-muted); font-weight:700;">${formatDateDDMMYYYY(log.checkDate)}${window.formatFleetLogTimeHM(log.createdAt) ? ` • ${window.formatFleetLogTimeHM(log.createdAt)}` : ''}</span>
             ${(isHighLevel && !isHandover) ? (editPerm.allowed
               ? `<button type="button" class="sales-ghost-btn" onclick="openEditAnyFleetLog('${safeLogId}')" style="padding:3px 8px; color:#D97706;" title="Sửa phiếu"><i class="fa-solid fa-pen"></i></button>`
               : `<button type="button" class="sales-ghost-btn" onclick="alert('🔒 ${window.escJsStr(editPerm.reason)}')" style="padding:3px 8px; opacity:0.45;" title="${window.escHtml(editPerm.reason)}"><i class="fa-solid fa-lock"></i></button>`) : ''}
@@ -21133,7 +21175,7 @@ window.updateFleetLogsListOnly = function() {
         <div style="display:flex; justify-content:space-between; font-size:12px; color:var(--text-muted); flex-wrap:wrap; gap:6px;">
           <span>Đồng hồ: <b style="color:var(--text-main);">${Number(log.meterReading || 0).toLocaleString('en-US')} ${window.escHtml(log.meterUnit || '')}</b></span>
           ${isHighLevel ? `<span>Chi phí: <b style="color:#E11D48;">${Number(log.cost || 0).toLocaleString('en-US')} đ</b></span>` : ''}
-          <span>Người lập: <b>${window.escHtml(log.inspectorName || log.inspectorCode || '')}</b></span>
+          <span>Người lập: <b>${window.escHtml(window.formatFleetLogCreator(log))}</b></span>
         </div>
         ${detailStripHtml}
         ${vendorStripHtml}
@@ -22034,7 +22076,7 @@ window.openVehicleHistoryModal = function(vehicleId) {
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
                   <span style="background:var(--prod-code-bg); color:var(--primary); padding:3px 8px; border-radius:6px; font-size:12px; font-weight:800;">${window.escHtml(log.logType)}</span>
                   <div style="display:flex; align-items:center; gap:6px;">
-                    <span style="font-size:12px; color:var(--text-muted); font-weight:700;">${formatDateDDMMYYYY(log.checkDate)}</span>
+                    <span style="font-size:12px; color:var(--text-muted); font-weight:700;">${formatDateDDMMYYYY(log.checkDate)}${window.formatFleetLogTimeHM(log.createdAt) ? ` • ${window.formatFleetLogTimeHM(log.createdAt)}` : ''}</span>
                     ${(isHighLevel && !isHandover && editPerm.allowed) ? `<button type="button" class="sales-ghost-btn" onclick="openEditAnyFleetLog('${safeLogId}')" style="padding:3px 8px; color:#D97706;">Sửa</button>` : ''}
                     ${(isHighLevel && delPerm.allowed) ? `<button type="button" class="sales-ghost-btn" onclick="deleteFleetLogItem('${safeLogId}','${safeVehId}')" style="padding:3px 7px; color:#E11D48;"><i class="fa-solid fa-trash"></i></button>` : ''}
                   </div>
@@ -22042,7 +22084,7 @@ window.openVehicleHistoryModal = function(vehicleId) {
                 <div style="display:flex; justify-content:space-between; font-size:12.5px; color:var(--text-muted); flex-wrap:wrap; gap:6px;">
                   <span>Đồng hồ: <b>${Number(log.meterReading || 0).toLocaleString('en-US')} ${window.escHtml(log.meterUnit || '')}</b></span>
                   ${isHighLevel ? `<span>Chi phí: <b style="color:var(--rose);">${Number(log.cost || 0).toLocaleString('en-US')} đ</b></span>` : ''}
-                  <span>Lập: <b>${window.escHtml(log.inspectorName || log.inspectorCode || '')}</b></span>
+                  <span>Lập: <b>${window.escHtml(window.formatFleetLogCreator(log))}</b></span>
                 </div>
                 ${extraHtml}
                 ${(log.vendorName || log.paymentMethod || log.hasVatInvoice) ? `<div style="font-size:11.5px; color:var(--text-muted); display:flex; gap:8px; flex-wrap:wrap;">${log.vendorName ? `<span>🏪 <b>${window.escHtml(log.vendorName)}</b></span>` : ''}${log.paymentMethod ? `<span>💳 ${window.escHtml(log.paymentMethod)}</span>` : ''}${log.hasVatInvoice ? `<span style="color:#047857; font-weight:800;">✓ Có VAT</span>` : ''}</div>` : ''}
@@ -24238,6 +24280,7 @@ window.exportFleetExcel = function() {
     const { companyCost, driverCost } = window.getFleetFineCostSplit(l);
     return {
       "Ngày": formatDateDDMMYYYY(l.checkDate),
+      "Giờ Lập": window.formatFleetLogTimeHM(l.createdAt),
       "Biển Số": l.plateNumber || '',
       "Loại Phiếu": l.logType || '',
       "Số Đồng Hồ": `${Number(l.meterReading || 0)} ${l.meterUnit || ''}`,
@@ -24256,7 +24299,7 @@ window.exportFleetExcel = function() {
         : (l.logType === 'Bàn giao xe' ? `${l.handoverFromDriverName || 'Kho'} -> ${l.handoverToDriverName || ''}` : (l.tollKind || '')),
       "Ghi Chú": l.notes || '',
       "Trạng Thái Duyệt": l.approvalStatus === 'approved' ? 'Đã duyệt & khóa' : (Number(l.cost || 0) > 0 ? 'Chờ duyệt' : ''),
-      "Người Lập": l.inspectorName || l.inspectorCode || ''
+      "Người Lập": window.formatFleetLogCreator(l)
     };
   });
 
