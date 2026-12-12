@@ -19617,7 +19617,92 @@ window.saveBulkMeters = async function() {
   }
 };
 
-// KHUNG CHÍNH TAB ĐỘI XE PRO + 5 SUB-TABS
+const FLEET_TECH_LOG_TYPES = [
+  'Kiểm tra định kỳ',
+  'Châm nước cất / Kiểm tra bình',
+  'Bảo dưỡng định kỳ',
+  'Sửa chữa / Thay phụ tùng'
+];
+
+// Tách chuẩn Kế toán: Chi phí Công ty chịu vs Khoản Thu hồi / Trừ lương Tài xế
+window.getFleetFineCostSplit = function(log) {
+  const c = Number(log?.cost || 0);
+  if (!log || log.logType !== 'Phạt nguội / Vi phạm GT') {
+    return { companyCost: c, driverCost: 0 };
+  }
+  if (log.finePayer === 'company') return { companyCost: c, driverCost: 0 };
+  if (log.finePayer === 'split') {
+    const half = Math.round(c / 2);
+    return { companyCost: half, driverCost: c - half };
+  }
+  return { companyCost: 0, driverCost: c };
+};
+
+// Chọn nhanh 1 xe để mở Phiếu Bảo Dưỡng / Sửa Chữa ngay từ tab Nhật Ký
+window.openQuickFleetCheckPicker = function(defaultLogType = 'Bảo dưỡng định kỳ') {
+  const activeVehs = (window.fleetVehicles || []).filter(v => !v.isDeleted && v.status !== 'inactive');
+  if (activeVehs.length === 0) return alert("Chưa có phương tiện nào đang hoạt động.");
+  const preVeh = window._globalLogsVehicleFilter;
+  if (preVeh && preVeh !== 'all' && activeVehs.some(v => v.id === preVeh)) {
+    return openFleetCheckModal(preVeh, null, defaultLogType);
+  }
+  const mc = document.getElementById('dynamicModalContainer');
+  if (!mc) return;
+  const safeType = window.escJsStr(defaultLogType);
+  mc.innerHTML = `
+    <div class="modal" style="display:flex; z-index:999999;" onclick="if(event.target===this) closeDynamicModal()">
+      <div class="modal-content" style="max-width:460px; max-height:85vh; display:flex; flex-direction:column; padding:16px; border-radius:16px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; border-bottom:1px solid var(--card-border); padding-bottom:8px;">
+          <h3 style="font-size:15px; font-weight:900; color:var(--primary); margin:0;"><i class="fa-solid fa-wrench"></i> Chọn Xe Lập Phiếu Bảo Trì / Sửa Chữa</h3>
+          <button type="button" class="sales-ghost-btn" onclick="closeDynamicModal()" style="padding:4px 8px;">✖</button>
+        </div>
+        <input type="text" placeholder="🔍 Tìm biển số, tên xe, tài xế..." oninput="const q=removeAccents(this.value.trim().toLowerCase()); document.querySelectorAll('.qpick-veh-row').forEach(r=>{r.style.display=!q||r.dataset.s.includes(q)?'flex':'none';});" autocomplete="off" style="margin:0 0 8px; padding:8px 11px; font-size:13px; border-radius:8px; height:36px;">
+        <div style="flex:1; overflow-y:auto; display:flex; flex-direction:column; gap:6px;">
+          ${activeVehs.map(v => {
+            const m = window.getFleetVehicleTypeMeta(v.type);
+            const sAttr = window.escHtml(removeAccents(`${v.plateNumber || ''} ${v.name || ''} ${v.driverName || ''} ${m.label}`).toLowerCase());
+            return `
+              <div class="qpick-veh-row" data-s="${sAttr}" onclick="openFleetCheckModal('${window.escJsStr(v.id)}', null, '${safeType}')" style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:9px 11px; background:var(--bg-dark); border:1px solid var(--card-border); border-radius:10px; cursor:pointer;">
+                <div style="min-width:0; flex:1;">
+                  <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                    <span style="background:${m.bg}; color:${m.color}; padding:1px 6px; border-radius:5px; font-size:10px; font-weight:900;">${m.shortLabel}</span>
+                    <b style="font-size:13.5px;">${window.escHtml(v.plateNumber)}</b>
+                    <span style="font-size:12px; color:var(--text-muted);">${window.escHtml(v.name || '')}</span>
+                  </div>
+                  <div style="font-size:11.5px; color:var(--text-muted); margin-top:2px;">${window.escHtml(v.driverName || 'Chưa gán TX')} • ${Number(v.currentMeter || 0).toLocaleString('en-US')} ${v.meterUnit || m.meterUnit}</div>
+                </div>
+                <i class="fa-solid fa-chevron-right" style="color:var(--text-muted); font-size:12px;"></i>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    </div>`;
+  mc.classList.remove('hidden');
+};
+
+window.openQuickFleetLogAddMenu = function() {
+  const old = document.getElementById('fleetQuickAddWrap');
+  if (old) old.remove();
+  const isHighLevel = window.isFleetHighLevel();
+  const preVeh = window._globalLogsVehicleFilter && window._globalLogsVehicleFilter !== 'all' ? window.escJsStr(window._globalLogsVehicleFilter) : '';
+  const wrap = document.createElement('div');
+  wrap.id = 'fleetQuickAddWrap';
+  wrap.innerHTML = `
+    <div class="fleet-more-backdrop" onclick="document.getElementById('fleetQuickAddWrap').remove()"></div>
+    <div class="fleet-more-sheet">
+      <div style="width:36px;height:4px;background:var(--card-border);border-radius:999px;margin:0 auto 10px;"></div>
+      <div style="font-size:13px;font-weight:900;margin-bottom:8px;padding:0 4px;">Lập Phiếu Nhật Ký Nhanh</div>
+      <button class="sales-ghost-btn" style="width:100%;justify-content:flex-start;margin-bottom:6px;" onclick="document.getElementById('fleetQuickAddWrap').remove(); openQuickFleetCheckPicker('Bảo dưỡng định kỳ');"><i class="fa-solid fa-wrench" style="color:#2563EB;"></i> Bảo dưỡng / Sửa chữa / Gia hạn GT</button>
+      <button class="sales-ghost-btn" style="width:100%;justify-content:flex-start;margin-bottom:6px;" onclick="document.getElementById('fleetQuickAddWrap').remove(); openFleetFuelModal('${preVeh}');"><i class="fa-solid fa-gas-pump" style="color:#D97706;"></i> Đổ xăng / dầu</button>
+      <button class="sales-ghost-btn" style="width:100%;justify-content:flex-start;margin-bottom:6px;" onclick="document.getElementById('fleetQuickAddWrap').remove(); openFleetExpenseModal('${preVeh}');"><i class="fa-solid fa-road" style="color:#7C3AED;"></i> Cầu đường (VETC) / Phạt nguội</button>
+      ${isHighLevel ? `<button class="sales-ghost-btn" style="width:100%;justify-content:flex-start;margin-bottom:6px;" onclick="document.getElementById('fleetQuickAddWrap').remove(); openFleetHandoverModal('${preVeh}');"><i class="fa-solid fa-handshake" style="color:#0284C7;"></i> Biên bản Bàn giao xe</button>` : ''}
+      <button class="sales-ghost-btn" style="width:100%;justify-content:center;margin-top:4px;" onclick="document.getElementById('fleetQuickAddWrap').remove();">Đóng</button>
+    </div>`;
+  document.body.appendChild(wrap);
+};
+
+// KHUNG CHÍNH TAB ĐỘI XE PRO (3 SUB-TABS TỐI ƯU)
 window.renderFleetTab = async function(container) {
   if (!currentUser || !window.canUserAccessTab('fleet')) {
     container.innerHTML = `<div style="text-align:center; padding:30px; color:var(--rose); font-weight:800;">⛔ Tài khoản của bạn chưa được cấp quyền truy cập mục Đội Xe.</div>`;
@@ -19633,6 +19718,8 @@ window.renderFleetTab = async function(container) {
     window._fleetSubTab = 'vehicles';
   }
   const sub = window._fleetSubTab;
+  const plusAction = sub === 'drivers' ? 'openDriverFormModal()' : (sub === 'logs' ? 'openQuickFleetLogAddMenu()' : 'openVehicleFormModal()');
+  const plusTitle = sub === 'drivers' ? 'Thêm tài xế mới' : (sub === 'logs' ? 'Lập phiếu nhật ký nhanh' : 'Thêm xe mới');
 
   container.innerHTML = `
     <div class="fleet-pro-top">
@@ -19655,7 +19742,7 @@ window.renderFleetTab = async function(container) {
           <i id="fleetBellIcon" class="fa-solid fa-bell"></i>
           <span id="fleetBellBadge" class="fleet-bell-badge" style="display:none;">0</span>
         </button>
-        ${isHighLevel ? `<button type="button" class="fleet-icon-btn" onclick="${sub === 'drivers' ? 'openDriverFormModal()' : 'openVehicleFormModal()'}" title="${sub === 'drivers' ? 'Thêm tài xế mới' : 'Thêm xe mới'}"><i class="fa-solid fa-plus" style="color:var(--primary);"></i></button>` : ''}
+        ${(isHighLevel || sub === 'logs') ? `<button type="button" class="fleet-icon-btn" onclick="${plusAction}" title="${plusTitle}"><i class="fa-solid fa-plus" style="color:var(--primary);"></i></button>` : ''}
         <button type="button" class="fleet-icon-btn" onclick="openFleetMoreMenu()" title="Tác vụ khác"><i class="fa-solid fa-ellipsis"></i></button>
       </div>
     </div>
@@ -19713,156 +19800,6 @@ window.reloadFleetDataManually = async function() {
       freshBtn.querySelector('i')?.classList.remove('fa-spin');
     }
   }
-};
-  // =========================================================================
-// SUB-TAB 1: TỔNG QUAN ĐIỀU HÀNH ĐỘI XE
-// =========================================================================
-window.renderFleetOverviewSubTab = function() {
-  const body = document.getElementById('fleetSubTabBody');
-  if (!body) return;
-
-  const isHighLevel = window.isFleetHighLevel();
-  const winLabel = window.getFleetWindowLabel();
-  const vehs = window.fleetVehicles || [];
-  const drvs = window.fleetDrivers || [];
-  const activeVehIds = new Set(vehs.map(v => v.id));
-
-  const trucksCount = vehs.filter(v => v.type !== 'forklift').length;
-  const forkliftsCount = vehs.filter(v => v.type === 'forklift').length;
-  const maintVehCount = vehs.filter(v => v.status === 'maintenance').length;
-  const activeDrvsCount = drvs.filter(d => d.status !== 'inactive').length;
-
-  const notifs = window.buildFleetNotificationsList();
-  const dangerNotifs = notifs.filter(n => n.level === 'danger');
-  const warnNotifs = notifs.filter(n => n.level === 'warning');
-
-  const costByVeh = new Map();
-  let periodTotalCost = 0, periodLogsCount = 0;
-  (window.fleetLogs || []).forEach(l => {
-    if (!l || l.isDeleted || !activeVehIds.has(l.vehicleId)) return;
-    const c = Number(l.cost || 0);
-    periodTotalCost += c;
-    periodLogsCount++;
-    if (c > 0) costByVeh.set(l.vehicleId, (costByVeh.get(l.vehicleId) || 0) + c);
-  });
-
-  const topCostVehicles = Array.from(costByVeh.entries())
-    .map(([vId, cost]) => ({ v: vehs.find(x => x.id === vId), cost }))
-    .filter(x => x.v).sort((a, b) => b.cost - a.cost).slice(0, 5);
-
-  const urgentVehs = vehs.map(v => ({ v, ev: window.evaluateVehicleAlerts(v) }))
-    .filter(({ v, ev }) => v.status !== 'inactive' && (ev.worstLevel === 'danger' || ev.worstLevel === 'warning'))
-    .sort((a, b) => ({ danger: 0, warning: 1, ok: 2 }[a.ev.worstLevel]) - ({ danger: 0, warning: 1, ok: 2 }[b.ev.worstLevel]))
-    .slice(0, 6);
-
-  const urgentDrivers = drvs.map(d => ({ d, dev: window.evaluateDriverAlerts(d) }))
-    .filter(({ d, dev }) => d.status !== 'inactive' && (dev.worstLevel === 'danger' || dev.worstLevel === 'warning'))
-    .sort((a, b) => ({ danger: 0, warning: 1, ok: 2 }[a.dev.worstLevel]) - ({ danger: 0, warning: 1, ok: 2 }[b.dev.worstLevel]))
-    .slice(0, 5);
-
-  const alertCardColor = dangerNotifs.length > 0 ? '#E11D48' : (warnNotifs.length > 0 ? '#D97706' : '#059669');
-  const driverSubTxt = activeDrvsCount === 0
-    ? `<span style="color:#D97706;">Chưa nhập hồ sơ TX</span>`
-    : (urgentDrivers.length > 0 ? `<b style="color:#E11D48;">${urgentDrivers.length} cần gia hạn</b>` : '<span style="color:#047857;">100% GPLX còn hạn</span>');
-
-  body.innerHTML = `
-    <div class="fleet-kpi-grid">
-      <div class="fleet-kpi-card" onclick="setFleetSubTab('vehicles')" style="border-left:4px solid #2563EB;">
-        <div style="font-size:10.5px; font-weight:800; color:var(--text-muted);">TỔNG PHƯƠNG TIỆN</div>
-        <div style="font-size:21px; font-weight:900; color:var(--text-main); margin:3px 0;">${vehs.length} <span style="font-size:12px; font-weight:700; color:var(--text-muted);">xe</span></div>
-        <div style="font-size:11px; color:var(--text-muted); font-weight:700;">${trucksCount} tải • ${forkliftsCount} nâng${maintVehCount > 0 ? ` • <b style="color:#D97706;">${maintVehCount} sửa</b>` : ''}</div>
-      </div>
-
-      <div class="fleet-kpi-card" onclick="setFleetSubTab('drivers')" style="border-left:4px solid ${activeDrvsCount === 0 ? '#94A3B8' : '#059669'};">
-        <div style="font-size:10.5px; font-weight:800; color:var(--text-muted);">TÀI XẾ & VẬN HÀNH</div>
-        <div style="font-size:21px; font-weight:900; color:${activeDrvsCount === 0 ? 'var(--text-muted)' : '#059669'}; margin:3px 0;">${activeDrvsCount} <span style="font-size:12px; font-weight:700; color:var(--text-muted);">người</span></div>
-        <div style="font-size:11px; font-weight:700;">${driverSubTxt}</div>
-      </div>
-
-      <div class="fleet-kpi-card" onclick="openFleetNotificationsModal('all')" style="border-left:4px solid ${alertCardColor};">
-        <div style="font-size:10.5px; font-weight:800; color:var(--text-muted);">CẢNH BÁO HỆ THỐNG</div>
-        <div style="font-size:21px; font-weight:900; color:${alertCardColor}; margin:3px 0;">${dangerNotifs.length} <span style="font-size:11.5px; font-weight:700; color:var(--text-muted);">khẩn cấp</span></div>
-        <div style="font-size:11px; color:var(--text-muted); font-weight:700;">Sắp hạn: <b style="color:${warnNotifs.length > 0 ? '#D97706' : '#047857'};">${warnNotifs.length} mục</b></div>
-      </div>
-
-      ${isHighLevel ? `
-        <div class="fleet-kpi-card" onclick="setFleetSubTab('logs')" style="border-left:4px solid #7C3AED;">
-          <div style="font-size:10.5px; font-weight:800; color:var(--text-muted);">CHI PHÍ (${winLabel.toUpperCase()})</div>
-          <div style="font-size:20px; font-weight:900; color:#7C3AED; margin:3px 0;">${periodTotalCost >= 1000 ? Math.round(periodTotalCost / 1000).toLocaleString('en-US') + 'K' : periodTotalCost + ' đ'}</div>
-          <div style="font-size:11px; color:var(--text-muted); font-weight:700;">Trong ${periodLogsCount} phiếu KT</div>
-        </div>
-      ` : ''}
-    </div>
-
-    <div class="fleet-overview-cols">
-      <div class="fleet-today-compact" style="margin-bottom:0; border-left-color:${urgentVehs.some(x => x.ev.worstLevel === 'danger') ? '#E11D48' : (urgentVehs.length > 0 ? '#D97706' : '#10B981')};">
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:6px;">
-          <b style="font-size:13px; color:var(--text-main);"><i class="fa-solid fa-bell" style="color:${urgentVehs.some(x => x.ev.worstLevel === 'danger') ? '#E11D48' : '#D97706'};"></i> Xe Cần Lưu Ý (${urgentVehs.length})</b>
-          <button type="button" class="sales-ghost-btn" onclick="setFleetSubTab('vehicles')" style="padding:3px 9px; font-size:11px;">Tất cả xe</button>
-        </div>
-        ${urgentVehs.length > 0 ? urgentVehs.map(({ v, ev }) => {
-          const topAlert = ev.alerts[0] || {};
-          const isPaperOnly = ev.alerts.every(a => a.kind === 'paper');
-          const safeId = window.escJsStr(v.id);
-          return `
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:8px 0; border-top:1px solid var(--card-border);">
-              <div style="min-width:0; flex:1;">
-                <b style="font-size:13px;">${window.escHtml(v.plateNumber)}</b> <span style="font-size:11.5px; color:var(--text-muted);">${window.escHtml(v.name || '')}</span>
-                <div style="font-size:12px; font-weight:800; color:${ev.worstLevel==='danger'?'#E11D48':'#B45309'}; margin-top:2px; word-break:break-word;">${window.escHtml(topAlert.text || '')}</div>
-              </div>
-              <div style="display:flex; gap:5px; flex-shrink:0;">
-                ${isPaperOnly ? `
-                  <button type="button" class="btn btn-sm btn-amber" onclick="openFleetCheckModal('${safeId}')" style="font-weight:800; padding:6px 10px;"><i class="fa-regular fa-calendar-check"></i> Gia hạn</button>
-                ` : `
-                  <button type="button" class="btn btn-sm" onclick="quickCompleteFleetCheck('${safeId}')" style="background:#059669; color:#fff; font-weight:800; padding:6px 9px;">✓ Xong</button>
-                  <button type="button" class="sales-ghost-btn" onclick="openFleetCheckModal('${safeId}')" style="padding:6px 9px;">Chi tiết</button>
-                `}
-              </div>
-            </div>
-          `;
-        }).join('') : `<div style="font-size:12.5px; color:#047857; font-weight:700; padding:6px 0;"><i class="fa-solid fa-circle-check"></i> Toàn bộ xe đang ở trạng thái tốt!</div>`}
-      </div>
-
-      <div class="fleet-today-compact" style="margin-bottom:0; border-left-color:${urgentDrivers.some(x => x.dev.worstLevel === 'danger') ? '#E11D48' : (activeDrvsCount === 0 ? '#94A3B8' : '#D97706')};">
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:6px;">
-          <b style="font-size:13px; color:var(--text-main);"><i class="fa-solid fa-id-card" style="color:#D97706;"></i> Cảnh Báo GPLX & Chứng Chỉ (${urgentDrivers.length})</b>
-          <button type="button" class="sales-ghost-btn" onclick="setFleetSubTab('drivers')" style="padding:3px 9px; font-size:11px;">DS Tài xế</button>
-        </div>
-        ${activeDrvsCount === 0 ? `
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:8px 0; border-top:1px solid var(--card-border);">
-            <span style="font-size:12px; color:var(--text-muted); font-weight:700;">Chưa có hồ sơ tài xế để theo dõi hạn GPLX.</span>
-            ${isHighLevel ? `<button type="button" class="btn btn-sm btn-green" onclick="openDriverFormModal()" style="font-weight:800; flex-shrink:0;"><i class="fa-solid fa-user-plus"></i> Thêm TX</button>` : ''}
-          </div>
-        ` : (urgentDrivers.length > 0 ? urgentDrivers.map(({ d, dev }) => `
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:8px 0; border-top:1px solid var(--card-border);">
-            <div style="min-width:0; flex:1;">
-              <b style="font-size:13px;">${window.escHtml(d.fullName)}</b> <span style="font-size:11px; color:var(--text-muted);">${d.licenseClass ? `• Hạng ${window.escHtml(d.licenseClass)}` : ''}</span>
-              <div style="font-size:12px; font-weight:800; color:${dev.worstLevel==='danger'?'#E11D48':'#B45309'}; margin-top:2px; word-break:break-word;">${window.escHtml(dev.alerts.map(a => a.text).join(' • '))}</div>
-            </div>
-            <div style="display:flex; gap:5px; flex-shrink:0;">
-              ${d.phone ? `<a href="tel:${d.phone.replace(/[^0-9]/g,'')}" class="sales-ghost-btn" style="padding:6px 8px;"><i class="fa-solid fa-phone" style="color:#2563EB;"></i></a>` : ''}
-              <button type="button" class="btn btn-sm btn-amber" onclick="openDriverFormModal('${window.escJsStr(d.id)}')" style="padding:6px 9px; font-weight:800;">Gia hạn</button>
-            </div>
-          </div>
-        `).join('') : `<div style="font-size:12.5px; color:#047857; font-weight:700; padding:6px 0;"><i class="fa-solid fa-circle-check"></i> Toàn bộ ${activeDrvsCount} tài xế đều còn hạn GPLX & sức khỏe!</div>`)}
-      </div>
-    </div>
-
-    ${(isHighLevel && topCostVehicles.length > 0) ? `
-      <div class="card" style="padding:12px; border-radius:12px;">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-          <b style="font-size:13px; color:var(--text-main);"><i class="fa-solid fa-coins" style="color:#7C3AED;"></i> Top Xe Chi Phí Cao (${winLabel})</b>
-          <button type="button" class="sales-ghost-btn" onclick="setFleetSubTab('logs')" style="padding:3px 9px; font-size:11px;">Chi tiết phiếu</button>
-        </div>
-        ${topCostVehicles.map((item, idx) => `
-          <div style="display:flex; justify-content:space-between; align-items:center; padding:6px 0; border-top:1px dashed var(--card-border); font-size:12.5px;">
-            <span><b>#${idx + 1} ${window.escHtml(item.v.plateNumber)}</b> <span style="color:var(--text-muted);">(${window.escHtml(item.v.name || '')})</span></span>
-            <b style="color:#E11D48; font-variant-numeric:tabular-nums;">${item.cost.toLocaleString('en-US')} đ</b>
-          </div>
-        `).join('')}
-      </div>
-    ` : ''}
-  `;
 };
 
 // =========================================================================
@@ -20656,6 +20593,12 @@ window.saveDriverForm = async function(e, existingId = '') {
   if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Đang lưu...'; }
 
   try {
+    if (payload.licenseFrontPhoto && !payload.licenseFrontPhoto.startsWith('http')) {
+      payload.licenseFrontPhoto = await window.uploadImageToCloudinary(payload.licenseFrontPhoto, 'fleet_drivers');
+    }
+    if (payload.licenseBackPhoto && !payload.licenseBackPhoto.startsWith('http')) {
+      payload.licenseBackPhoto = await window.uploadImageToCloudinary(payload.licenseBackPhoto, 'fleet_drivers');
+    }
     const batch = writeBatch(db);
     batch.set(doc(db, "fleetDrivers", dId), payload, { merge: true });
     const linkedVehs = (window.fleetVehicles || []).filter(v => v.driverId === dId && v.driverName !== fullName);
@@ -20732,86 +20675,6 @@ window.deleteDriverItem = async function(driverId) {
     alert(`✅ Đã chuyển tài xế [${d.fullName}] vào Thùng rác (đã ghi Audit Log)!`);
   } catch (err) { alert("⛔ Lỗi xóa tài xế: " + err.message); }
 };
-
-// =========================================================================
-// SUB-TAB 4: LỊCH HẠN & GIẤY TỜ (TỔNG HỢP XE + GPLX TÀI XẾ)
-// =========================================================================
-window.renderFleetComplianceSubTab = function() {
-  const body = document.getElementById('fleetSubTabBody');
-  if (!body) return;
-  const rangeFilter = window._complianceFilterRange || 'all';
-  const groupFilter = window._complianceFilterGroup || 'all';
-  const items = [];
-  const pushDue = (group, entityId, title, sub, docLabel, dueDate, actionFn) => {
-    if (!dueDate) return;
-    const days = window.parseFleetDaysLeft(dueDate);
-    if (days !== null) items.push({ group, entityId, title, sub, docLabel, dueDate, days, actionFn });
-  };
-
-  (window.fleetVehicles || []).forEach(v => {
-    if (!v || v.isDeleted || v.status === 'inactive') return;
-    const act = `openFleetCheckModal('${window.escJsStr(v.id)}')`;
-    const sub = `${v.name || ''} • ${v.driverName || 'Chưa gán TX'}`;
-    pushDue('vehicle', v.id, v.plateNumber, sub, v.type === 'forklift' ? 'Kiểm định an toàn' : 'Đăng kiểm xe', v.inspectionExpiry, act);
-    pushDue('vehicle', v.id, v.plateNumber, sub, 'Bảo hiểm xe', v.insuranceExpiry, act);
-    if (v.type === 'truck') pushDue('vehicle', v.id, v.plateNumber, sub, 'Phí đường bộ / Phù hiệu', v.roadFeeExpiry, act);
-    pushDue('vehicle', v.id, v.plateNumber, sub, v.type === 'forklift' ? 'Châm nước cất / Bảo trì' : 'Bảo trì định kỳ', v.nextMaintDate, act);
-  });
-
-  (window.fleetDrivers || []).forEach(d => {
-    if (!d || d.isDeleted || d.status === 'inactive') return;
-    const act = `openDriverFormModal('${window.escJsStr(d.id)}')`;
-    const sub = `${d.phone || 'Chưa có SĐT'}${d.licenseClass ? ` • Hạng ${d.licenseClass}` : ''}`;
-    pushDue('driver', d.id, `TX: ${d.fullName}`, sub, `Giấy phép lái xe${d.licenseNumber ? ` (${d.licenseNumber})` : ''}`, d.licenseExpiry, act);
-    pushDue('driver', d.id, `TX: ${d.fullName}`, sub, 'Chứng chỉ vận hành xe nâng', d.forkliftCertExpiry, act);
-    pushDue('driver', d.id, `TX: ${d.fullName}`, sub, 'Khám sức khỏe định kỳ', d.healthCheckNextDate, act);
-  });
-
-  items.sort((a, b) => a.days - b.days);
-  const cntOverdue = items.filter(x => x.days < 0).length;
-  const cnt15 = items.filter(x => x.days >= 0 && x.days <= 15).length;
-  const cnt30 = items.filter(x => x.days >= 0 && x.days <= 30).length;
-  const filtered = items.filter(x => {
-    if (groupFilter !== 'all' && x.group !== groupFilter) return false;
-    if (rangeFilter === 'overdue') return x.days < 0;
-    if (['7','15','30','60'].includes(rangeFilter)) return x.days <= Number(rangeFilter);
-    return true;
-  });
-
-  body.innerHTML = `
-    <div class="fleet-stat-strip">
-      <div class="fleet-stat-item ${rangeFilter==='all'?'active':''}" onclick="window._complianceFilterRange='all'; renderFleetComplianceSubTab();"><span>●</span> Tất cả mốc <b>${items.length}</b></div>
-      <div class="fleet-stat-item ${rangeFilter==='overdue'?'active':''}" data-kind="danger" onclick="window._complianceFilterRange='overdue'; renderFleetComplianceSubTab();"><span>●</span> Đã quá hạn <b>${cntOverdue}</b></div>
-      <div class="fleet-stat-item ${rangeFilter==='15'?'active':''}" data-kind="warning" onclick="window._complianceFilterRange='15'; renderFleetComplianceSubTab();"><span>●</span> ≤ 15 ngày <b>${cnt15}</b></div>
-      <div class="fleet-stat-item ${rangeFilter==='30'?'active':''}" onclick="window._complianceFilterRange='30'; renderFleetComplianceSubTab();"><span>●</span> ≤ 30 ngày <b>${cnt30}</b></div>
-    </div>
-    <div class="fleet-toolbar"><div class="fleet-chip-row">
-      <button type="button" class="fleet-chip ${groupFilter==='all'?'active':''}" onclick="window._complianceFilterGroup='all'; renderFleetComplianceSubTab();">Tất cả hồ sơ</button>
-      <button type="button" class="fleet-chip ${groupFilter==='vehicle'?'active':''}" data-kind="truck" onclick="window._complianceFilterGroup='vehicle'; renderFleetComplianceSubTab();">Giấy tờ & Lịch Xe</button>
-      <button type="button" class="fleet-chip ${groupFilter==='driver'?'active':''}" data-kind="forklift" onclick="window._complianceFilterGroup='driver'; renderFleetComplianceSubTab();">GPLX & Chứng chỉ TX</button>
-      <div class="fleet-chip-sep"></div>
-      <button type="button" class="fleet-chip ${rangeFilter==='7'?'active':''}" onclick="window._complianceFilterRange='7'; renderFleetComplianceSubTab();">7 ngày tới</button>
-      <button type="button" class="fleet-chip ${rangeFilter==='60'?'active':''}" onclick="window._complianceFilterRange='60'; renderFleetComplianceSubTab();">60 ngày tới</button>
-    </div></div>
-    <div style="display:flex; flex-direction:column; gap:8px;">
-      ${filtered.length > 0 ? filtered.map(x => {
-        const isDanger = x.days < 0, isWarn = x.days >= 0 && x.days <= (x.group === 'driver' ? 30 : 15);
-        const col = isDanger ? '#E11D48' : (isWarn ? '#D97706' : '#059669');
-        const bg = isDanger ? 'rgba(225,29,72,0.1)' : (isWarn ? 'rgba(217,119,6,0.12)' : 'rgba(16,185,129,0.1)');
-        const badgeTxt = x.days < 0 ? `Quá ${Math.abs(x.days)} ngày` : (x.days === 0 ? 'Hôm nay' : `Còn ${x.days} ngày`);
-        return `
-          <div class="sogoc-card" style="border-left:4px solid ${col}; padding:10px 12px; flex-direction:row; justify-content:space-between; align-items:center; gap:10px;">
-            <div style="min-width:0; flex:1;">
-              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;"><span style="background:${bg}; color:${col}; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:900;">${badgeTxt}</span><b style="font-size:13.5px; color:var(--text-main);">${window.escHtml(x.title)}</b></div>
-              <div style="font-size:12.5px; font-weight:800; color:var(--primary); margin-top:3px;">${window.escHtml(x.docLabel)} • Hạn: <b>${formatDateDDMMYYYY(x.dueDate)}</b></div>
-              <div style="font-size:11.5px; color:var(--text-muted); margin-top:1px;">${window.escHtml(x.sub)}</div>
-            </div>
-            <button type="button" class="sales-ghost-btn" onclick="${x.actionFn}" style="flex-shrink:0; font-weight:800; color:var(--primary);">Gia hạn</button>
-          </div>`;
-      }).join('') : `<div style="text-align:center; padding:32px; background:var(--card-bg); border:1px dashed var(--card-border); border-radius:12px; color:var(--text-muted); font-weight:700;">Không có mốc giấy tờ nào trong khoảng thời gian đã chọn.</div>`}
-    </div>`;
-};
-
 // =========================================================================
 // SUB-TAB 5: NHẬT KÝ BẢO TRÌ & CHI PHÍ TOÀN ĐỘI
 // =========================================================================
@@ -20902,15 +20765,18 @@ window.renderFleetLogsSubTab = function() {
 
   body.innerHTML = `
     <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:8px;">
-      <button type="button" class="btn btn-amber btn-sm" onclick="openFleetFuelModal(window._globalLogsVehicleFilter!=='all'?window._globalLogsVehicleFilter:'')" style="flex:1; min-width:110px; justify-content:center; padding:9px 10px; font-weight:900;">
+      <button type="button" class="btn btn-blue btn-sm" onclick="openQuickFleetCheckPicker('Bảo dưỡng định kỳ')" style="flex:1; min-width:118px; justify-content:center; padding:9px 10px; font-weight:900;">
+        <i class="fa-solid fa-wrench"></i> + Bảo trì / Sửa
+      </button>
+      <button type="button" class="btn btn-amber btn-sm" onclick="openFleetFuelModal(window._globalLogsVehicleFilter!=='all'?window._globalLogsVehicleFilter:'')" style="flex:1; min-width:102px; justify-content:center; padding:9px 10px; font-weight:900;">
         <i class="fa-solid fa-gas-pump"></i> + Đổ dầu
       </button>
-      <button type="button" class="btn btn-purple btn-sm" onclick="openFleetExpenseModal(window._globalLogsVehicleFilter!=='all'?window._globalLogsVehicleFilter:'')" style="flex:1; min-width:130px; justify-content:center; padding:9px 10px; font-weight:900;">
+      <button type="button" class="btn btn-purple btn-sm" onclick="openFleetExpenseModal(window._globalLogsVehicleFilter!=='all'?window._globalLogsVehicleFilter:'')" style="flex:1; min-width:128px; justify-content:center; padding:9px 10px; font-weight:900;">
         <i class="fa-solid fa-road"></i> + Cầu đường / Phạt
       </button>
       ${isHighLevel ? `
-        <button type="button" class="btn btn-blue btn-sm" onclick="openFleetHandoverModal(window._globalLogsVehicleFilter!=='all'?window._globalLogsVehicleFilter:'')" style="flex:1; min-width:115px; justify-content:center; padding:9px 10px; font-weight:900;">
-          <i class="fa-solid fa-handshake"></i> + Bàn giao xe
+        <button type="button" class="btn btn-green btn-sm" onclick="openFleetHandoverModal(window._globalLogsVehicleFilter!=='all'?window._globalLogsVehicleFilter:'')" style="flex:1; min-width:112px; justify-content:center; padding:9px 10px; font-weight:900;">
+          <i class="fa-solid fa-handshake"></i> + Bàn giao
         </button>
       ` : ''}
     </div>
@@ -20931,7 +20797,7 @@ window.renderFleetLogsSubTab = function() {
 
     <div class="fleet-toolbar">
       <div style="position:relative; display:flex; align-items:center;">
-        <input type="text" id="fleetLogsSearchInput" placeholder="🔍 Tìm biển số, cây xăng, lỗi phạt, ghi chú sửa chữa..." value="${window.escHtml(window._globalLogsSearchKey || '')}" oninput="debounceFleetLogsSearch(this.value)" onkeydown="if(event.key==='Escape') clearFleetLogsSearch();" autocomplete="off" style="margin:0; padding:8px 32px 8px 11px; font-size:13.5px; font-weight:600; border-radius:8px; height:36px;">
+        <input type="text" id="fleetLogsSearchInput" placeholder="🔍 Tìm biển số, gara/NCC, cây xăng, lỗi phạt, ghi chú..." value="${window.escHtml(window._globalLogsSearchKey || '')}" oninput="debounceFleetLogsSearch(this.value)" onkeydown="if(event.key==='Escape') clearFleetLogsSearch();" autocomplete="off" style="margin:0; padding:8px 32px 8px 11px; font-size:13.5px; font-weight:600; border-radius:8px; height:36px;">
         <button type="button" id="fleetLogsSearchClearBtn" onclick="clearFleetLogsSearch()" style="position:absolute; right:8px; background:none; border:none; font-size:14px; color:var(--text-muted); cursor:pointer; display:${window._globalLogsSearchKey ? 'inline-flex' : 'none'}; align-items:center; justify-content:center; padding:4px;" title="Xóa tìm kiếm">✖</button>
       </div>
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
@@ -20949,7 +20815,7 @@ window.renderFleetLogsSubTab = function() {
         ${isHighLevel ? `<button type="button" class="fleet-chip" data-lflag="cost" onclick="window._globalLogsCostOnly=!window._globalLogsCostOnly; updateFleetLogsListOnly();">Có chi phí (&gt;0)</button>` : ''}
         ${isHighLevel ? `<button type="button" class="fleet-chip" data-lflag="pending" onclick="window._globalLogsPendingOnly=!window._globalLogsPendingOnly; updateFleetLogsListOnly();">⏳ Chờ duyệt</button>` : ''}
       </div>
-      <div id="fleetLogsSummaryBar" style="display:flex; justify-content:space-between; align-items:center; font-size:12px; color:var(--text-muted); padding:2px 4px;"></div>
+      <div id="fleetLogsSummaryBar" style="display:flex; justify-content:space-between; align-items:center; font-size:12px; color:var(--text-muted); padding:2px 4px; flex-wrap:wrap; gap:6px;"></div>
     </div>
 
     <div id="fleetLogsListHost" style="display:flex; flex-direction:column; gap:8px;"></div>
@@ -21006,42 +20872,66 @@ window.updateFleetLogsListOnly = function() {
     if (pendingOnly && !(Number(l.cost || 0) > 0 && l.approvalStatus !== 'approved')) return false;
     if (rawQuery) {
       const issuesTxt = (l.checklist || []).filter(c => c.result !== 'ok').map(c => c.label).join(' ');
-      const fullTxt = `${l.plateNumber || ''} ${l.vehicleName || ''} ${l.logType || ''} ${l.fuelType || ''} ${l.tollKind || ''} ${l.responsibleDriverName || ''} ${l.handoverFromDriverName || ''} ${l.handoverToDriverName || ''} ${l.fineLocation || ''} ${l.notes || ''} ${l.inspectorName || ''} ${issuesTxt}`;
+      const fullTxt = `${l.plateNumber || ''} ${l.vehicleName || ''} ${l.logType || ''} ${l.vendorName || ''} ${l.paymentMethod || ''} ${l.fuelType || ''} ${l.tollKind || ''} ${l.responsibleDriverName || ''} ${l.handoverFromDriverName || ''} ${l.handoverToDriverName || ''} ${l.fineLocation || ''} ${l.notes || ''} ${l.inspectorName || ''} ${issuesTxt}`;
       if (!window.matchFleetSmartSearch(rawQuery, l.plateNumber, fullTxt).matched) return false;
     }
     return true;
   });
 
-  let totalFilteredCost = 0, totalFuelLiters = 0;
+  // Đồng bộ chống cộng trùng nhiên liệu (nếu dữ liệu cũ lỡ có cả phiếu ngày & chốt tháng trên cùng xe/tháng)
+  const fuelMonthMap = new Map();
+  filtered.forEach(l => {
+    if (l.logType !== 'Đổ xăng / dầu') return;
+    const ym = String(l.checkDate || '').slice(0, 7);
+    const key = `${l.vehicleId}|${ym}`;
+    if (!fuelMonthMap.has(key)) fuelMonthMap.set(key, { monthlies: [], dailies: [] });
+    const g = fuelMonthMap.get(key);
+    if (l.fuelMode === 'monthly') g.monthlies.push(l);
+    else g.dailies.push(l);
+  });
+  const skippedDupFuelIds = new Set();
+  fuelMonthMap.forEach(g => {
+    if (g.monthlies.length > 0) {
+      const sortedM = [...g.monthlies].sort((a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')));
+      sortedM.slice(1).forEach(x => skippedDupFuelIds.add(x.id));
+      g.dailies.forEach(x => skippedDupFuelIds.add(x.id));
+    }
+  });
+
+  let totalCompanyCost = 0, totalDriverRecovery = 0, totalFuelLiters = 0;
   let costFuel = 0, costMaint = 0, costRepair = 0, costPaper = 0, costTollFine = 0;
   const vehTcoMap = new Map();
 
   filtered.forEach(l => {
-    const c = Number(l.cost || 0);
-    totalFilteredCost += c;
+    if (skippedDupFuelIds.has(l.id)) return;
+    const { companyCost, driverCost } = window.getFleetFineCostSplit(l);
+    totalCompanyCost += companyCost;
+    totalDriverRecovery += driverCost;
+
     if (!vehTcoMap.has(l.vehicleId)) {
-      vehTcoMap.set(l.vehicleId, { fuelCost: 0, fuelLiters: 0, otherCost: 0, totalCost: 0 });
+      vehTcoMap.set(l.vehicleId, { fuelCost: 0, fuelLiters: 0, otherCost: 0, totalCost: 0, driverCost: 0 });
     }
     const vt = vehTcoMap.get(l.vehicleId);
-    vt.totalCost += c;
+    vt.totalCost += companyCost;
+    vt.driverCost += driverCost;
 
     if (l.logType === 'Đổ xăng / dầu') {
-      costFuel += c;
+      costFuel += companyCost;
       totalFuelLiters += Number(l.fuelLiters || 0);
-      vt.fuelCost += c;
+      vt.fuelCost += companyCost;
       vt.fuelLiters += Number(l.fuelLiters || 0);
     } else if (l.logType === 'Sửa chữa / Thay phụ tùng') {
-      costRepair += c;
-      vt.otherCost += c;
+      costRepair += companyCost;
+      vt.otherCost += companyCost;
     } else if (l.logType === 'Gia hạn Đăng kiểm / Bảo hiểm') {
-      costPaper += c;
-      vt.otherCost += c;
+      costPaper += companyCost;
+      vt.otherCost += companyCost;
     } else if (l.logType === 'Phí cầu đường / VETC / Bến bãi' || l.logType === 'Phạt nguội / Vi phạm GT') {
-      costTollFine += c;
-      vt.otherCost += c;
+      costTollFine += companyCost;
+      vt.otherCost += companyCost;
     } else {
-      costMaint += c;
-      vt.otherCost += c;
+      costMaint += companyCost;
+      vt.otherCost += companyCost;
     }
   });
 
@@ -21052,16 +20942,16 @@ window.updateFleetLogsListOnly = function() {
       const fs = v ? window.computeVehicleFuelStats(v, mode === 'month' ? targetMonth : '') : null;
       return { v, ...data, fs };
     })
-    .filter(x => x.v && (x.totalCost > 0 || x.fuelLiters > 0))
+    .filter(x => x.v && (x.totalCost > 0 || x.fuelLiters > 0 || x.driverCost > 0))
     .sort((a, b) => b.totalCost - a.totalCost);
 
   const topBox = document.getElementById('fleetLogsTopCostBox');
   if (topBox) {
-    topBox.innerHTML = (isHighLevel && (totalFilteredCost > 0 || totalFuelLiters > 0)) ? `
+    topBox.innerHTML = (isHighLevel && (totalCompanyCost > 0 || totalFuelLiters > 0 || totalDriverRecovery > 0)) ? `
       <div class="card" style="padding:11px 12px; border-radius:11px; margin-bottom:8px; border-left:3.5px solid #7C3AED;">
         <div style="display:flex; justify-content:space-between; align-items:center; font-size:12.5px; font-weight:900; color:var(--text-main); margin-bottom:8px; flex-wrap:wrap; gap:6px;">
-          <span><i class="fa-solid fa-chart-pie" style="color:#7C3AED;"></i> Tổng Chi Phí Vận Hành (${monthLabelTxt})</span>
-          <span style="color:#E11D48; font-size:14px;">${totalFilteredCost.toLocaleString('en-US')} đ${totalFuelLiters > 0 ? ` • <b style="color:#D97706;">${totalFuelLiters.toFixed(1)} L</b>` : ''}</span>
+          <span><i class="fa-solid fa-chart-pie" style="color:#7C3AED;"></i> Chi Phí Công Ty Chịu (${monthLabelTxt})</span>
+          <span style="color:#E11D48; font-size:14px;">${totalCompanyCost.toLocaleString('en-US')} đ${totalFuelLiters > 0 ? ` • <b style="color:#D97706;">${totalFuelLiters.toFixed(1)} L</b>` : ''}</span>
         </div>
 
         <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(92px, 1fr)); gap:6px;">
@@ -21082,10 +20972,22 @@ window.updateFleetLogsListOnly = function() {
             <div style="font-size:12.5px; font-weight:900; color:#059669;">${fmtK(costPaper)}</div>
           </div>
           <div style="background:var(--bg-dark); border-radius:8px; padding:6px 5px; text-align:center;">
-            <div style="font-size:10.5px; font-weight:700; color:var(--text-muted);">🛣️ BOT / Phạt</div>
+            <div style="font-size:10.5px; font-weight:700; color:var(--text-muted);">🛣️ BOT / Phạt CTy</div>
             <div style="font-size:12.5px; font-weight:900; color:#7C3AED;">${fmtK(costTollFine)}</div>
           </div>
+          ${totalDriverRecovery > 0 ? `
+            <div style="background:rgba(225,29,72,0.08); border:1px dashed rgba(225,29,72,0.35); border-radius:8px; padding:6px 5px; text-align:center;">
+              <div style="font-size:10.5px; font-weight:800; color:#BE123C;">👤 Trừ lương TX</div>
+              <div style="font-size:12.5px; font-weight:900; color:#BE123C;">${fmtK(totalDriverRecovery)}</div>
+            </div>
+          ` : ''}
         </div>
+
+        ${skippedDupFuelIds.size > 0 ? `
+          <div style="margin-top:6px; font-size:11px; font-weight:800; color:#B45309; background:rgba(217,119,6,0.1); padding:5px 8px; border-radius:7px;">
+            ⚠️ Đã tự loại trừ ${skippedDupFuelIds.size} phiếu đổ dầu ngày cũ bị trùng với phiếu Chốt tháng để không nhân đôi chi phí.
+          </div>
+        ` : ''}
 
         ${(tcoRows.length > 0 && vehFilter === 'all') ? `
           <div style="margin-top:8px; padding-top:8px; border-top:1px dashed var(--card-border); display:flex; flex-direction:column; gap:5px;">
@@ -21097,7 +20999,7 @@ window.updateFleetLogsListOnly = function() {
               return `
                 <div onclick="window._globalLogsVehicleFilter='${window.escJsStr(r.v.id)}'; updateFleetLogsListOnly();" style="cursor:pointer; display:flex; justify-content:space-between; align-items:center; gap:6px; background:var(--bg-dark); padding:5px 8px; border-radius:7px; font-size:12px; flex-wrap:wrap;">
                   <span><b>${window.escHtml(r.v.plateNumber)}</b> <span style="color:var(--text-muted); font-size:11px;">(${r.fuelLiters > 0 ? `${r.fuelLiters.toFixed(1)}L` : '0L'}${rateTxt ? ` • ${rateTxt}` : ''})</span></span>
-                  <span style="font-variant-numeric:tabular-nums;">Dầu: <b style="color:#D97706;">${fmtK(r.fuelCost)}</b> • Tổng: <b style="color:#E11D48;">${fmtK(r.totalCost)}</b></span>
+                  <span style="font-variant-numeric:tabular-nums;">Dầu: <b style="color:#D97706;">${fmtK(r.fuelCost)}</b> • CTy: <b style="color:#E11D48;">${fmtK(r.totalCost)}</b>${r.driverCost > 0 ? ` • TX: <b style="color:#BE123C;">${fmtK(r.driverCost)}</b>` : ''}</span>
                 </div>
               `;
             }).join('')}
@@ -21111,7 +21013,7 @@ window.updateFleetLogsListOnly = function() {
   if (sumBar) {
     sumBar.innerHTML = `
       <span>Tìm thấy <b style="color:var(--text-main);">${filtered.length} phiếu</b> (${monthLabelTxt})</span>
-      ${isHighLevel ? `<span>Tổng chi: <b style="color:#E11D48; font-size:13.5px;">${totalFilteredCost.toLocaleString('en-US')} đ</b></span>` : ''}
+      ${isHighLevel ? `<span>CTy chịu: <b style="color:#E11D48; font-size:13.5px;">${totalCompanyCost.toLocaleString('en-US')} đ</b>${totalDriverRecovery > 0 ? ` • Trừ TX: <b style="color:#BE123C;">${totalDriverRecovery.toLocaleString('en-US')} đ</b>` : ''}</span>` : ''}
     `;
   }
 
@@ -21121,6 +21023,7 @@ window.updateFleetLogsListOnly = function() {
     const isFine = log.logType === 'Phạt nguội / Vi phạm GT';
     const isToll = log.logType === 'Phí cầu đường / VETC / Bến bãi';
     const isHandover = log.logType === 'Bàn giao xe';
+    const isDupSkipped = skippedDupFuelIds.has(log.id);
     const failItems = (log.checklist || []).filter(c => c.result === 'fail');
     const watchItems = (log.checklist || []).filter(c => c.result === 'watch');
 
@@ -21133,20 +21036,42 @@ window.updateFleetLogsListOnly = function() {
     else if (watchItems.length > 0) col = '#D97706';
 
     const safeLogId = window.escJsStr(log.id), safePlate = window.escJsStr(log.plateNumber || '');
+    const vehObj = (window.fleetVehicles || []).find(x => x.id === log.vehicleId);
+    const vMeta = window.getFleetVehicleTypeMeta(vehObj?.type || log.vehicleType);
 
     let detailStripHtml = '';
     if (isFuel) {
-      const modeBadge = log.fuelMode === 'monthly' ? 'Chốt tháng' : (log.isFullTank === false ? 'Đổ lẻ' : 'Đầy bình');
+      const isMonthly = log.fuelMode === 'monthly';
+      const modeBadge = isMonthly ? 'Chốt tháng' : (log.isFullTank === false ? 'Đổ lẻ' : 'Đầy bình');
+      const dist = Number(log.fuelDistance || 0) || (isMonthly && Number(log.fuelStartMeter || 0) > 0 && Number(log.meterReading || 0) > Number(log.fuelStartMeter || 0) ? Number(log.meterReading) - Number(log.fuelStartMeter) : 0);
+      let rateBadgeHtml = '';
+      if (dist > 0 && Number(log.fuelLiters || 0) > 0) {
+        const rate = vMeta.key === 'forklift' ? (Number(log.fuelLiters) / dist) : ((Number(log.fuelLiters) / dist) * 100);
+        const norm = Number(vehObj?.fuelNorm || 0);
+        let rCol = '#059669';
+        if (norm > 0) {
+          const vp = ((rate - norm) / norm) * 100;
+          if (vp > 25) rCol = '#E11D48';
+          else if (vp > 15) rCol = '#D97706';
+        }
+        rateBadgeHtml = `<span>• Tiêu hao: <b style="color:${rCol};">${rate.toFixed(1)} ${vMeta.rateLabel}</b></span>`;
+      }
+      const odoChainHtml = (isMonthly && Number(log.fuelStartMeter || 0) > 0)
+        ? `<span>• ODO: <b>${Number(log.fuelStartMeter).toLocaleString('en-US')} ➔ ${Number(log.meterReading || 0).toLocaleString('en-US')}</b> (+${dist.toLocaleString('en-US')} ${window.escHtml(log.meterUnit || vMeta.meterUnit)})</span>`
+        : (dist > 0 ? `<span>• Chạy: <b>${dist.toLocaleString('en-US')} ${window.escHtml(log.meterUnit || vMeta.meterUnit)}</b></span>` : '');
+
       detailStripHtml = `
-        <div style="display:flex; gap:8px; flex-wrap:wrap; font-size:12px; background:rgba(217,119,6,0.08); padding:6px 9px; border-radius:8px; color:var(--text-main);">
+        <div style="display:flex; gap:6px 8px; flex-wrap:wrap; font-size:12px; background:rgba(217,119,6,0.08); padding:6px 9px; border-radius:8px; color:var(--text-main);">
           <span>⛽ <b>${Number(log.fuelLiters || 0)} L</b> (${window.escHtml(log.fuelType || 'Dầu DO')})</span>
           <span>• Giá: <b>${Number(log.fuelUnitPrice || 0).toLocaleString('en-US')} đ/L</b></span>
           <span>• <b>${modeBadge}</b></span>
-          ${log.fuelDistance > 0 ? `<span>• Chạy: <b>${Number(log.fuelDistance).toLocaleString('en-US')} ${window.escHtml(log.meterUnit || 'km')}</b></span>` : ''}
+          ${odoChainHtml}
+          ${rateBadgeHtml}
+          ${isDupSkipped ? `<span style="color:#B45309; font-weight:900;">• (Đã có Chốt tháng, không cộng trùng TCO)</span>` : ''}
         </div>`;
     } else if (isFine) {
       const isPaid = log.fineStatus === 'paid';
-      const payerTxt = log.finePayer === 'company' ? 'Công ty chịu' : (log.finePayer === 'split' ? 'Chia đôi 50/50' : 'Tài xế chịu');
+      const payerTxt = log.finePayer === 'company' ? 'Công ty chịu 100%' : (log.finePayer === 'split' ? 'Chia đôi 50/50' : 'Tài xế chịu / Trừ lương');
       detailStripHtml = `
         <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; font-size:12px; background:${isPaid ? 'rgba(16,185,129,0.08)' : 'rgba(225,29,72,0.08)'}; padding:7px 9px; border-radius:8px;">
           <div>
@@ -21154,7 +21079,7 @@ window.updateFleetLogsListOnly = function() {
             • TX: <b>${window.escHtml(log.responsibleDriverName || 'Chưa xác định')}</b> (${payerTxt})
             ${log.fineLocation ? `<div style="font-size:11.5px; color:var(--text-muted); margin-top:2px;">📍 ${window.escHtml(log.fineLocation)}${log.fineDecisionNo ? ` • QĐ: ${window.escHtml(log.fineDecisionNo)}` : ''}</div>` : ''}
           </div>
-          ${(!isPaid && isHighLevel) ? `<button type="button" class="btn btn-green btn-sm" onclick="markFineLogPaid('${safeLogId}')" style="font-weight:800; padding:5px 9px;">✓ Đánh dấu đã nộp</button>` : ''}
+          ${(!isPaid && window.isFleetAdmin()) ? `<button type="button" class="btn btn-green btn-sm" onclick="markFineLogPaid('${safeLogId}')" style="font-weight:800; padding:5px 9px;">✓ Đánh dấu đã nộp</button>` : ''}
         </div>`;
     } else if (isToll && log.tollKind) {
       detailStripHtml = `<div style="font-size:12px; color:#6D28D9; font-weight:800;">🛣️ ${window.escHtml(log.tollKind)}</div>`;
@@ -21165,6 +21090,13 @@ window.updateFleetLogsListOnly = function() {
           ${log.handoverFuelLevel ? ` • Dầu lúc giao: <b>${window.escHtml(log.handoverFuelLevel)}</b>` : ''}
         </div>`;
     }
+
+    const vendorStripHtml = (log.vendorName || log.paymentMethod || log.hasVatInvoice) ? `
+      <div style="display:flex; gap:8px; flex-wrap:wrap; font-size:11.5px; color:var(--text-muted);">
+        ${log.vendorName ? `<span>🏪 Gara/NCC: <b style="color:var(--text-main);">${window.escHtml(log.vendorName)}</b></span>` : ''}
+        ${log.paymentMethod ? `<span>💳 ${window.escHtml(log.paymentMethod)}</span>` : ''}
+        ${log.hasVatInvoice ? `<span style="background:rgba(5,150,105,0.12); color:#047857; padding:1px 6px; border-radius:5px; font-weight:800;">Hóa đơn VAT</span>` : ''}
+      </div>` : '';
 
     const isAdmin = window.isFleetAdmin();
     const hasCost = Number(log.cost || 0) > 0;
@@ -21185,7 +21117,7 @@ window.updateFleetLogsListOnly = function() {
     ` : '';
 
     return `
-      <div class="sogoc-card" style="border-left:4px solid ${col}; gap:7px;">
+      <div class="sogoc-card" style="border-left:4px solid ${col}; gap:7px; ${isDupSkipped ? 'opacity:0.72;' : ''}">
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
           <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;"><b style="font-size:14px; color:var(--text-main);">${window.escHtml(log.plateNumber)}</b><span style="background:var(--prod-code-bg); color:var(--primary); padding:2px 8px; border-radius:6px; font-size:11.5px; font-weight:800;">${window.escHtml(log.logType)}</span></div>
           <div style="display:flex; align-items:center; gap:6px;">
@@ -21204,6 +21136,7 @@ window.updateFleetLogsListOnly = function() {
           <span>Người lập: <b>${window.escHtml(log.inspectorName || log.inspectorCode || '')}</b></span>
         </div>
         ${detailStripHtml}
+        ${vendorStripHtml}
         ${(failItems.length > 0 || watchItems.length > 0) ? `<div style="display:flex; gap:5px; flex-wrap:wrap;">${failItems.map(c => `<span style="background:rgba(225,29,72,0.1); color:#E11D48; padding:2px 7px; border-radius:6px; font-size:11px; font-weight:800;">Lỗi: ${window.escHtml(c.label)}</span>`).join('')}${watchItems.map(c => `<span style="background:rgba(217,119,6,0.12); color:#B45309; padding:2px 7px; border-radius:6px; font-size:11px; font-weight:800;">Lưu ý: ${window.escHtml(c.label)}</span>`).join('')}</div>` : ''}
         ${log.notes ? `<div style="font-size:12px; color:var(--text-main); background:var(--bg-dark); padding:7px 9px; border-radius:8px;">${window.escHtml(log.notes)}</div>` : ''}
         ${Array.isArray(log.photos) && log.photos.length > 0 ? `<div style="display:flex; gap:6px; flex-wrap:wrap;">${log.photos.map((src, pIdx) => `<img src="${src}" onclick="openImageLightbox(window.fleetLogs.find(x=>x.id==='${safeLogId}')?.photos[${pIdx}], '${safePlate} - ${formatDateDDMMYYYY(log.checkDate)}')" style="width:62px; height:62px; border-radius:8px; object-fit:cover; border:1px solid var(--card-border); cursor:zoom-in;" loading="lazy">`).join('')}</div>` : ''}
@@ -21531,25 +21464,34 @@ window.updateFleetResetMaintPreview = function() {
   const lbl = document.getElementById('lblFcResetMaint');
   const v = (window.fleetVehicles || []).find(x => x.id === window._currentFleetCheckVehicleId);
   if (!lbl || !v) return;
-  const unit = v.meterUnit || (v.type === 'forklift' ? 'giờ' : 'km');
-  const typedMeter = window.parseFleetNum(document.getElementById('fcMeter')?.value) || Number(v.currentMeter || 0);
+  const meta = window.getFleetVehicleTypeMeta(v.type);
+  const unit = v.meterUnit || meta.meterUnit;
+  const typedMeter = window.parseFleetNum(document.getElementById('fcMeter')?.value);
   const interval = Number(v.maintIntervalMeter || 0);
-  lbl.innerHTML = `Đã bảo dưỡng lớn → Chốt mốc mới từ <b>${typedMeter.toLocaleString('en-US')} ${unit}</b> (Mốc tiếp: <b>${(typedMeter + interval).toLocaleString('en-US')} ${unit}</b>)`;
+  if (typedMeter <= 0) {
+    lbl.innerHTML = `<span style="color:#E11D48;">⚠️ Cần nhập số ${v.type === 'forklift' ? 'giờ máy' : 'KM (ODO)'} &gt; 0 ở trên mới được chốt mốc bảo dưỡng lớn!</span>`;
+  } else {
+    lbl.innerHTML = `Đã bảo dưỡng lớn → Chốt mốc mới từ <b>${typedMeter.toLocaleString('en-US')} ${unit}</b> (Mốc tiếp: <b>${(typedMeter + interval).toLocaleString('en-US')} ${unit}</b>)`;
+  }
 };
 
 window.openFleetCheckModal = function(vehicleId, editLogId = null, defaultLogType = null) {
   const v = window.fleetVehicles.find(x => x.id === vehicleId);
   if (!v) return;
   const isEdit = Boolean(editLogId), isHighLevel = window.isFleetHighLevel();
-  if (isEdit && !isHighLevel) return alert("⛔ Chỉ Admin hoặc Manager mới có quyền sửa phiếu cũ!");
   const editLog = isEdit ? window.fleetLogs.find(l => l.id === editLogId) : null;
-  const vehLogs = (window.fleetLogs || []).filter(l => l.vehicleId === v.id && !l.isDeleted);
-  const isEditingOldLog = isEdit && vehLogs.length > 0 && vehLogs[0].id !== editLogId;
+  if (isEdit) {
+    const perm = window.canUserModifyFleetLog(editLog, 'edit');
+    if (!perm.allowed) return alert('⛔ ' + perm.reason);
+  }
+  const techLogs = (window.fleetLogs || []).filter(l => l.vehicleId === v.id && !l.isDeleted && FLEET_TECH_LOG_TYPES.includes(l.logType));
+  const isEditingOldLog = isEdit && techLogs.length > 0 && techLogs[0].id !== editLogId && FLEET_TECH_LOG_TYPES.includes(editLog?.logType);
 
   const { todayStr } = window.getVnTodayAndMonth();
-  const isForklift = v.type === 'forklift', unit = v.meterUnit || (isForklift ? 'giờ' : 'km');
+  const meta = window.getFleetVehicleTypeMeta(v.type);
+  const isForklift = meta.key === 'forklift', unit = v.meterUnit || meta.meterUnit;
   const intervalDays = Number(v.maintIntervalDays || 0);
-  const template = FLEET_CHECKLIST_TEMPLATES[v.type] || FLEET_CHECKLIST_TEMPLATES.truck;
+  const template = FLEET_CHECKLIST_TEMPLATES[meta.key] || FLEET_CHECKLIST_TEMPLATES.truck;
 
   window._currentFleetCheckPlate = v.plateNumber || '';
   window._currentFleetCheckVehicleId = v.id;
@@ -21581,7 +21523,7 @@ window.openFleetCheckModal = function(vehicleId, editLogId = null, defaultLogTyp
     { val: 'Kiểm tra định kỳ', label: 'Kiểm tra định kỳ (Nhanh)' },
     { val: 'Bảo dưỡng định kỳ', label: 'Bảo dưỡng định kỳ (Thay nhớt / Lọc)' },
     { val: 'Sửa chữa / Thay phụ tùng', label: 'Sửa chữa / Thay phụ tùng' },
-    { val: 'Gia hạn Đăng kiểm / Bảo hiểm', label: 'Gia hạn Đăng kiểm / Bảo hiểm / Phí ĐB' }
+    { val: 'Gia hạn Đăng kiểm / Bảo hiểm', label: meta.key === 'car' ? 'Gia hạn Đăng kiểm / Bảo hiểm / Phí ĐB' : 'Gia hạn Đăng kiểm / Bảo hiểm / Phù hiệu' }
   ];
 
   const activeBg = { ok: '#059669', watch: '#D97706', fail: '#E11D48' };
@@ -21600,7 +21542,7 @@ window.openFleetCheckModal = function(vehicleId, editLogId = null, defaultLogTyp
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; border-bottom:1px solid var(--card-border); padding-bottom:10px; flex-shrink:0;">
           <div>
             <h3 style="font-size:16px; font-weight:900; color:${editLog ? '#D97706' : 'var(--primary)'}; margin:0;"><i class="fa-solid ${editLog ? 'fa-pen-to-square' : 'fa-clipboard-check'}"></i> ${editLog ? 'Sửa Phiếu Bảo Trì' : 'Phiếu Kiểm Tra / Bảo Trì'}</h3>
-            <div style="font-size:12px; font-weight:800; color:var(--text-muted); margin-top:2px;">[${window.escHtml(v.plateNumber)}] ${window.escHtml(v.name)}</div>
+            <div style="font-size:12px; font-weight:800; color:var(--text-muted); margin-top:2px;">[${meta.shortLabel}] ${window.escHtml(v.plateNumber)} — ${window.escHtml(v.name)}</div>
           </div>
           <button type="button" class="sales-ghost-btn" onclick="${editLog ? `openVehicleHistoryModal('${safeVehId}')` : `closeDynamicModal()`}">${editLog ? '◀ Quay lại' : '✖ Đóng'}</button>
         </div>
@@ -21616,36 +21558,58 @@ window.openFleetCheckModal = function(vehicleId, editLogId = null, defaultLogTyp
             <div><label style="font-size:11.5px; font-weight:800; color:var(--text-muted);">Loại phiếu *</label><select id="fcLogType" onchange="onFleetLogTypeChange(this.value)" style="margin:4px 0 0; padding:9px; font-size:13px; font-weight:800;">${logTypeOptions.map(o => `<option value="${o.val}" ${initLogType === o.val ? 'selected' : ''}>${o.label}</option>`).join('')}</select></div>
             <div><label style="font-size:11.5px; font-weight:800; color:var(--text-muted);">Ngày thực hiện *</label><input type="date" id="fcDate" required value="${editLog?.checkDate || todayStr}" onchange="syncAutoRollMaintDateUI()" style="margin:4px 0 0; padding:9px; font-size:13px; font-weight:800;"></div>
           </div>
+
           <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
-            <div id="fcMeterWrap"><label style="font-size:11.5px; font-weight:800; color:var(--text-muted);">${isForklift?'Giờ máy':'Số KM'} (${unit})</label><input type="text" inputmode="numeric" id="fcMeter" value="${initMeterVal.toLocaleString('en-US')}" oninput="formatFleetNumInput(this); updateFleetResetMaintPreview();" style="margin:4px 0 0; padding:9px; font-size:15px; font-weight:900; color:var(--primary);"></div>
+            <div id="fcMeterWrap"><label style="font-size:11.5px; font-weight:800; color:var(--text-muted);">${isForklift?'Giờ máy':'Số KM (ODO)'} (${unit})</label><input type="text" inputmode="numeric" id="fcMeter" value="${initMeterVal > 0 ? initMeterVal.toLocaleString('en-US') : ''}" placeholder="0" oninput="formatFleetNumInput(this); updateFleetResetMaintPreview();" style="margin:4px 0 0; padding:9px; font-size:15px; font-weight:900; color:var(--primary);"></div>
             <div id="fcCostWrap"><label style="font-size:11.5px; font-weight:800; color:var(--text-muted);">Chi phí (VNĐ)</label><input type="text" inputmode="numeric" id="fcCost" value="${initCostVal > 0 ? initCostVal.toLocaleString('en-US') : ''}" oninput="formatFleetNumInput(this)" placeholder="0" style="margin:4px 0 0; padding:9px; font-size:15px; font-weight:900; color:var(--rose);"></div>
           </div>
-          ${(!isEditingOldLog && intervalDays > 0) ? `<div id="fcAutoRollBox" style="background:rgba(16,185,129,0.08); border:1px solid rgba(16,185,129,0.35); border-radius:11px; padding:9px 11px;"><label style="display:flex; align-items:flex-start; gap:8px; font-size:12.5px; font-weight:800; color:#047857; cursor:pointer;"><input type="checkbox" id="fcAutoRollMaintDate" onchange="syncAutoRollMaintDateUI()" style="width:18px; height:18px; margin:1px 0 0; -webkit-appearance:checkbox; appearance:auto; flex-shrink:0;"><span id="lblFcAutoRoll">Tự hẹn lại sau ${intervalDays} ngày</span></label></div>` : ''}
-          <div style="background:var(--card-bg); border:1px solid var(--card-border); border-radius:12px; padding:10px;">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;"><span style="font-size:12.5px; font-weight:900;"><i class="fa-solid fa-list-check" style="color:#059669;"></i> Hạng Mục Kiểm Tra</span><button type="button" class="sales-ghost-btn" onclick="setAllFleetCheckItemsOk()" style="padding:3px 9px; font-size:11px; color:#059669;">✓ Đạt hết</button></div>
-            <div style="display:flex; flex-direction:column; gap:6px;">${template.map(item => `<div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:6px 8px; background:var(--bg-dark); border-radius:8px; flex-wrap:wrap;"><span style="font-size:12.5px; font-weight:700; flex:1; min-width:150px;">${item.label}</span><div style="display:flex; gap:4px;" id="fc_grp_${item.key}"><button type="button" onclick="setFleetCheckItem('${item.key}','ok')" class="btn btn-sm" style="${btnSt(item.key,'ok')}">Đạt</button><button type="button" onclick="setFleetCheckItem('${item.key}','watch')" class="btn btn-sm" style="${btnSt(item.key,'watch')}">Theo dõi</button><button type="button" onclick="setFleetCheckItem('${item.key}','fail')" class="btn btn-sm" style="${btnSt(item.key,'fail')}">Lỗi</button></div></div>`).join('')}</div>
+
+          <div id="fcAccountingBox" style="background:var(--bg-dark); border:1px solid var(--card-border); border-radius:10px; padding:9px 10px; display:none; flex-direction:column; gap:7px;">
+            <div class="fleet-form-grid fleet-form-grid-2">
+              <div><label style="font-size:11px; font-weight:800; color:var(--text-muted);">Gara / Trạm ĐK / Nhà cung cấp</label><input type="text" id="fcVendorName" value="${window.escHtml(editLog?.vendorName || '')}" placeholder="VD: Gara Thành Công / TTĐK 93-01S" style="margin:3px 0 0; padding:8px; font-size:12.5px; font-weight:700;"></div>
+              <div>
+                <label style="font-size:11px; font-weight:800; color:var(--text-muted);">Hình thức thanh toán</label>
+                <select id="fcPayMethod" style="margin:3px 0 0; padding:8px; font-size:12.5px; font-weight:700;">
+                  <option value="" ${!editLog?.paymentMethod?'selected':''}>-- Chọn thanh toán --</option>
+                  ${['Tiền mặt','Chuyển khoản','Công nợ gara','Thẻ / Ví VETC'].map(pm => `<option value="${pm}" ${editLog?.paymentMethod===pm?'selected':''}>${pm}</option>`).join('')}
+                </select>
+              </div>
+            </div>
+            <label style="display:inline-flex; align-items:center; gap:7px; font-size:12px; font-weight:800; color:#047857; cursor:pointer;">
+              <input type="checkbox" id="fcHasVat" ${editLog?.hasVatInvoice ? 'checked' : ''} style="width:16px; height:16px; margin:0; -webkit-appearance:checkbox; appearance:auto;">
+              Có hóa đơn đỏ / Hóa đơn điện tử VAT
+            </label>
           </div>
+
+          ${(!isEditingOldLog && intervalDays > 0) ? `<div id="fcAutoRollBox" style="background:rgba(16,185,129,0.08); border:1px solid rgba(16,185,129,0.35); border-radius:11px; padding:9px 11px;"><label style="display:flex; align-items:flex-start; gap:8px; font-size:12.5px; font-weight:800; color:#047857; cursor:pointer;"><input type="checkbox" id="fcAutoRollMaintDate" onchange="syncAutoRollMaintDateUI()" style="width:18px; height:18px; margin:1px 0 0; -webkit-appearance:checkbox; appearance:auto; flex-shrink:0;"><span id="lblFcAutoRoll">Tự hẹn lại sau ${intervalDays} ngày</span></label></div>` : ''}
+
+          <div id="fcChecklistSection" style="background:var(--card-bg); border:1px solid var(--card-border); border-radius:12px; padding:10px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;"><span style="font-size:12.5px; font-weight:900;"><i class="fa-solid fa-list-check" style="color:#059669;"></i> Hạng Mục Kiểm Tra Kỹ Thuật</span><button type="button" class="sales-ghost-btn" onclick="setAllFleetCheckItemsOk()" style="padding:3px 9px; font-size:11px; color:#059669;">✓ Đạt hết</button></div>
+            <div style="display:flex; flex-direction:column; gap:6px;">${template.map(item => `<div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:6px 8px; background:var(--bg-dark); border-radius:8px; flex-wrap:wrap;"><span style="font-size:12.5px; font-weight:700; flex:1; min-width:150px;">${item.label}</span><div style="display:flex; gap:4px;" id="fc_grp_${item.key}"><button type="button" onclick="setFleetCheckItem('${item.key}','ok')" class="btn btn-sm" style="${btnSt(item.key,'ok')}">Đạt</button><button type="button" onclick="setFleetCheckItem('${item.key}','watch')" class="btn btn-sm" style="${btnSt(item.key,'watch')}">Theo dõi</button><button type="button" onclick="setFleetCheckItem('${item.key}','fail')" class="btn btn-sm" style="${btnSt(item.key,'fail')}">Lỗi</button></div></div>`).join('')}</div>
+            <div id="fcFailStatusHint" style="margin-top:8px;"></div>
+          </div>
+
           ${!isEditingOldLog ? `
-            <button type="button" id="btnToggleFcAdvanced" class="sales-ghost-btn hidden" onclick="toggleFleetCheckAdvanced()" style="justify-content:center; padding:8px; font-size:12px; color:var(--primary); border-style:dashed;"><i class="fa-solid fa-sliders"></i> Mở rộng: Chi phí / Mốc đồng hồ / Giấy tờ</button>
+            <button type="button" id="btnToggleFcAdvanced" class="sales-ghost-btn hidden" onclick="toggleFleetCheckAdvanced()" style="justify-content:center; padding:8px; font-size:12px; color:var(--primary); border-style:dashed;"><i class="fa-solid fa-sliders"></i> Mở rộng: Chi phí / Gara / Mốc đồng hồ / Giấy tờ</button>
             <div id="fcMaintSection" style="background:rgba(37,99,235,0.05); border:1px dashed rgba(37,99,235,0.35); border-radius:12px; padding:10px; display:flex; flex-direction:column; gap:8px;">
-              <label style="display:flex; align-items:flex-start; gap:8px; font-size:12.5px; font-weight:800; color:var(--primary); cursor:pointer;"><input type="checkbox" id="fcResetMaintMeter" style="width:18px; height:18px; margin:2px 0 0; -webkit-appearance:checkbox; appearance:auto; flex-shrink:0;"><span id="lblFcResetMaint">Đã bảo dưỡng lớn → Chốt mốc mới từ <b>${initMeterVal.toLocaleString('en-US')} ${unit}</b> (Mốc tiếp: <b>${(initMeterVal + Number(v.maintIntervalMeter || 0)).toLocaleString('en-US')} ${unit}</b>)</span></label>
+              <label style="display:flex; align-items:flex-start; gap:8px; font-size:12.5px; font-weight:800; color:var(--primary); cursor:pointer;"><input type="checkbox" id="fcResetMaintMeter" style="width:18px; height:18px; margin:2px 0 0; -webkit-appearance:checkbox; appearance:auto; flex-shrink:0;"><span id="lblFcResetMaint"></span></label>
               <div><label style="font-size:11px; font-weight:800; color:var(--text-muted);">Hẹn bảo trì kế tiếp</label><input type="date" id="fcNextMaintDate" value="${v.nextMaintDate || ''}" style="margin:3px 0 0; padding:7px; font-size:12.5px;"><div style="display:flex; gap:4px; flex-wrap:wrap; margin-top:5px;"><button type="button" class="sales-ghost-btn" onclick="applyQuickFleetDate('fcNextMaintDate',7,0,'fcDate')" style="padding:3px 7px; font-size:11px;">+7ng</button><button type="button" class="sales-ghost-btn" onclick="applyQuickFleetDate('fcNextMaintDate',15,0,'fcDate')" style="padding:3px 7px; font-size:11px;">+15ng</button><button type="button" class="sales-ghost-btn" onclick="applyQuickFleetDate('fcNextMaintDate',0,1,'fcDate')" style="padding:3px 7px; font-size:11px;">+1th</button><button type="button" class="sales-ghost-btn" onclick="applyQuickFleetDate('fcNextMaintDate',0,3,'fcDate')" style="padding:3px 7px; font-size:11px;">+3th</button></div></div>
               ${isHighLevel ? `<div><label style="font-size:11px; font-weight:800; color:var(--text-muted);">Trạng thái xe</label><select id="fcVehicleStatus" style="margin:3px 0 0; padding:7px; font-size:12.5px; font-weight:800;"><option value="active" ${(!v.status || v.status==='active')?'selected':''}>Đang hoạt động</option><option value="maintenance" ${v.status==='maintenance'?'selected':''}>Đang sửa chữa</option><option value="inactive" ${v.status==='inactive'?'selected':''}>Tạm ngưng</option></select></div>` : ''}
             </div>
             <div id="fcPaperSection" style="background:rgba(217,119,6,0.06); border:1px dashed rgba(217,119,6,0.4); border-radius:12px; padding:10px; display:flex; flex-direction:column; gap:8px;">
-              <div style="font-size:12px; font-weight:900; color:#B45309;"><i class="fa-regular fa-calendar-check"></i> Cập Nhật Hạn Giấy Tờ Mới</div>
+              <div style="font-size:12px; font-weight:900; color:#B45309;"><i class="fa-regular fa-calendar-check"></i> Cập Nhật Hạn Giấy Tờ Mới <span style="font-weight:600; font-size:11px; color:var(--text-muted);">(BH & Phí ĐB tự nối tiếp hạn cũ nếu gia hạn sớm)</span></div>
               <div class="fleet-form-grid fleet-form-grid-2">
-                <div><label style="font-size:11px; font-weight:800; color:var(--text-muted);">Hạn ${isForklift?'Kiểm định AT':'Đăng kiểm'}</label><input type="date" id="fcNewInsp" value="${v.inspectionExpiry || ''}" style="margin:3px 0 0; padding:7px; font-size:12.5px;"><div style="display:flex; gap:4px; margin-top:4px;"><button type="button" class="sales-ghost-btn" onclick="applyQuickFleetDate('fcNewInsp',0,6,'fcDate')" style="padding:3px 6px; font-size:10.5px;">+6th</button><button type="button" class="sales-ghost-btn" onclick="applyQuickFleetDate('fcNewInsp',0,12,'fcDate')" style="padding:3px 6px; font-size:10.5px;">+1 năm</button></div></div>
-                <div><label style="font-size:11px; font-weight:800; color:var(--text-muted);">Hạn Bảo hiểm</label><input type="date" id="fcNewIns" value="${v.insuranceExpiry || ''}" style="margin:3px 0 0; padding:7px; font-size:12.5px;"><div style="display:flex; gap:4px; margin-top:4px;"><button type="button" class="sales-ghost-btn" onclick="applyQuickFleetDate('fcNewIns',0,12,'fcDate')" style="padding:3px 6px; font-size:10.5px;">+1 năm</button><button type="button" class="sales-ghost-btn" onclick="applyQuickFleetDate('fcNewIns',0,24,'fcDate')" style="padding:3px 6px; font-size:10.5px;">+2 năm</button></div></div>
-                ${!isForklift ? `<div style="grid-column:1 / -1;"><label style="font-size:11px; font-weight:800; color:var(--text-muted);">Hạn Phí ĐB / Phù hiệu</label><input type="date" id="fcNewRoadFee" value="${v.roadFeeExpiry || ''}" style="margin:3px 0 0; padding:7px; font-size:12.5px;"><div style="display:flex; gap:4px; margin-top:4px;"><button type="button" class="sales-ghost-btn" onclick="applyQuickFleetDate('fcNewRoadFee',0,6,'fcDate')" style="padding:3px 6px; font-size:10.5px;">+6th</button><button type="button" class="sales-ghost-btn" onclick="applyQuickFleetDate('fcNewRoadFee',0,12,'fcDate')" style="padding:3px 6px; font-size:10.5px;">+1 năm</button></div></div>` : ''}
+                <div><label style="font-size:11px; font-weight:800; color:var(--text-muted);">Hạn ${isForklift?'Kiểm định AT':'Đăng kiểm'}</label><input type="date" id="fcNewInsp" value="${v.inspectionExpiry || ''}" style="margin:3px 0 0; padding:7px; font-size:12.5px;"><div style="display:flex; gap:4px; margin-top:4px;"><button type="button" class="sales-ghost-btn" onclick="applyQuickFleetDate('fcNewInsp',0,6,'fcDate',false)" style="padding:3px 6px; font-size:10.5px;">+6th</button><button type="button" class="sales-ghost-btn" onclick="applyQuickFleetDate('fcNewInsp',0,12,'fcDate',false)" style="padding:3px 6px; font-size:10.5px;">+1 năm</button></div></div>
+                <div><label style="font-size:11px; font-weight:800; color:var(--text-muted);">Hạn Bảo hiểm</label><input type="date" id="fcNewIns" value="${v.insuranceExpiry || ''}" style="margin:3px 0 0; padding:7px; font-size:12.5px;"><div style="display:flex; gap:4px; margin-top:4px;"><button type="button" class="sales-ghost-btn" onclick="applyQuickFleetDate('fcNewIns',0,12,'fcDate',true)" style="padding:3px 6px; font-size:10.5px;">+1 năm</button><button type="button" class="sales-ghost-btn" onclick="applyQuickFleetDate('fcNewIns',0,24,'fcDate',true)" style="padding:3px 6px; font-size:10.5px;">+2 năm</button></div></div>
+                ${meta.hasRoadFee ? `<div style="grid-column:1 / -1;"><label style="font-size:11px; font-weight:800; color:var(--text-muted);">${meta.key==='car'?'Hạn Phí bảo trì ĐB':'Hạn Phí ĐB / Phù hiệu'}</label><input type="date" id="fcNewRoadFee" value="${v.roadFeeExpiry || ''}" style="margin:3px 0 0; padding:7px; font-size:12.5px;"><div style="display:flex; gap:4px; margin-top:4px;"><button type="button" class="sales-ghost-btn" onclick="applyQuickFleetDate('fcNewRoadFee',0,6,'fcDate',true)" style="padding:3px 6px; font-size:10.5px;">+6th</button><button type="button" class="sales-ghost-btn" onclick="applyQuickFleetDate('fcNewRoadFee',0,12,'fcDate',true)" style="padding:3px 6px; font-size:10.5px;">+1 năm</button></div></div>` : ''}
               </div>
             </div>
           ` : ''}
           <div style="background:var(--card-bg); border:1px solid var(--card-border); border-radius:12px; padding:10px;">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;"><span style="font-size:12.5px; font-weight:900;"><i class="fa-solid fa-camera" style="color:var(--amber);"></i> Ảnh Minh Chứng (Tối đa 3)</span><label class="sales-ghost-btn" style="cursor:pointer; margin:0; color:var(--primary);"><i class="fa-solid fa-plus"></i> Chọn ảnh<input type="file" accept="image/*" multiple style="display:none;" onchange="handleFleetCheckPhotosPick(event)"></label></div>
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;"><span style="font-size:12.5px; font-weight:900;"><i class="fa-solid fa-camera" style="color:var(--amber);"></i> Ảnh Minh Chứng / Hóa Đơn (Tối đa 3)</span><label class="sales-ghost-btn" style="cursor:pointer; margin:0; color:var(--primary);"><i class="fa-solid fa-plus"></i> Chọn ảnh<input type="file" accept="image/*" multiple style="display:none;" onchange="handleFleetCheckPhotosPick(event)"></label></div>
             <div id="fcPhotosPreviewRow" style="display:flex; gap:8px; flex-wrap:wrap;"></div>
           </div>
-          <div><label id="lblFcNotes" style="font-size:11.5px; font-weight:800; color:var(--text-muted);">Ghi chú chi tiết / Gara / Phụ tùng</label><textarea id="fcNotes" rows="2" style="margin:4px 0 0; padding:10px; font-size:13px;">${window.escHtml(editLog?.notes || '')}</textarea></div>
+          <div><label id="lblFcNotes" style="font-size:11.5px; font-weight:800; color:var(--text-muted);">Ghi chú chi tiết / Phụ tùng thay thế</label><textarea id="fcNotes" rows="2" style="margin:4px 0 0; padding:10px; font-size:13px;">${window.escHtml(editLog?.notes || '')}</textarea></div>
           <button type="submit" id="btnSaveFleetCheck" class="btn ${editLog ? 'btn-amber' : 'btn-green'}" style="width:100%; justify-content:center; padding:14px; font-size:14px; font-weight:900; border-radius:12px; flex-shrink:0;"><i class="fa-solid fa-check-double"></i> ${editLog ? 'CẬP NHẬT PHIẾU' : 'LƯU PHIẾU & CẬP NHẬT XE'}</button>
         </form>
       </div>
@@ -21653,6 +21617,7 @@ window.openFleetCheckModal = function(vehicleId, editLogId = null, defaultLogTyp
   mc.classList.remove('hidden');
   renderFleetCheckPhotosPreview();
   window.onFleetLogTypeChange(initLogType, true);
+  window.updateFleetResetMaintPreview();
   window.syncFleetNotesRequiredUI();
 };
 
@@ -21670,18 +21635,26 @@ window.onFleetLogTypeChange = function(logType) {
   const v = window.fleetVehicles.find(x => x.id === window._currentFleetCheckVehicleId);
   const isF = v?.type === 'forklift', isQ = logType === 'Kiểm tra định kỳ', isW = logType === 'Châm nước cất / Kiểm tra bình', isM = logType === 'Bảo dưỡng định kỳ', isR = logType === 'Sửa chữa / Thay phụ tùng', isP = logType === 'Gia hạn Đăng kiểm / Bảo hiểm', exp = Boolean(window._fleetCheckAdvancedExpanded);
   const showCost = (!isQ && !isW) || exp;
-  const cw = document.getElementById('fcCostWrap'), mw = document.getElementById('fcMeterWrap'), ms = document.getElementById('fcMaintSection'), ps = document.getElementById('fcPaperSection'), tb = document.getElementById('btnToggleFcAdvanced');
+  const cw = document.getElementById('fcCostWrap'), mw = document.getElementById('fcMeterWrap'), acc = document.getElementById('fcAccountingBox'), cl = document.getElementById('fcChecklistSection'), ms = document.getElementById('fcMaintSection'), ps = document.getElementById('fcPaperSection'), tb = document.getElementById('btnToggleFcAdvanced'), ar = document.getElementById('fcAutoRollBox');
+
   if (cw) cw.style.display = showCost ? '' : 'none';
   if (mw) mw.style.gridColumn = showCost ? '' : '1 / -1';
+  if (acc) acc.style.display = showCost ? 'flex' : 'none';
+  if (cl) cl.style.display = isP ? 'none' : 'block';
+  if (ar) ar.style.display = isP ? 'none' : 'block';
   if (ms) ms.style.display = (isM || isR || exp) ? 'flex' : 'none';
   if (ps) ps.style.display = (isP || exp) ? 'flex' : 'none';
   if (tb) tb.classList.toggle('hidden', (!isQ && !isW) || exp);
+
   if (!window._fleetCheckIsEdit) {
     const rc = document.getElementById('fcResetMaintMeter'), ac = document.getElementById('fcAutoRollMaintDate');
-    if (rc) rc.checked = isM;
+    const curTypedM = window.parseFleetNum(document.getElementById('fcMeter')?.value);
+    if (rc) rc.checked = isM && curTypedM > 0;
     if (ac) ac.checked = isW || (!isF && isM);
   }
   window.syncAutoRollMaintDateUI();
+  window.updateFleetResetMaintPreview();
+  window.syncFleetNotesRequiredUI();
 };
 
 window.toggleFleetCheckAdvanced = function() {
@@ -21689,11 +21662,27 @@ window.toggleFleetCheckAdvanced = function() {
   window.onFleetLogTypeChange(document.getElementById('fcLogType')?.value || 'Kiểm tra định kỳ');
 };
 
+window.quickSetFleetCheckStatusMaint = function() {
+  const sel = document.getElementById('fcVehicleStatus');
+  if (sel) sel.value = 'maintenance';
+  window.syncFleetNotesRequiredUI();
+};
+
 window.syncFleetNotesRequiredUI = function() {
-  const hasFail = Object.values(window._tempCheckItemsState || {}).includes('fail');
-  const lbl = document.getElementById('lblFcNotes'), txt = document.getElementById('fcNotes');
-  if (lbl) lbl.innerHTML = hasFail ? `<span style="color:#E11D48;"><i class="fa-solid fa-triangle-exclamation"></i> Bắt buộc mô tả cụ thể lỗi đang gặp *</span>` : 'Ghi chú chi tiết / Gara / Phụ tùng';
+  const isPaper = document.getElementById('fcLogType')?.value === 'Gia hạn Đăng kiểm / Bảo hiểm';
+  const hasFail = !isPaper && Object.values(window._tempCheckItemsState || {}).includes('fail');
+  const lbl = document.getElementById('lblFcNotes'), txt = document.getElementById('fcNotes'), hint = document.getElementById('fcFailStatusHint');
+  if (lbl) lbl.innerHTML = hasFail ? `<span style="color:#E11D48;"><i class="fa-solid fa-triangle-exclamation"></i> Bắt buộc mô tả cụ thể lỗi đang gặp *</span>` : 'Ghi chú chi tiết / Phụ tùng thay thế';
   if (txt) txt.style.borderColor = hasFail ? '#E11D48' : 'var(--card-border)';
+  if (hint) {
+    const stSel = document.getElementById('fcVehicleStatus');
+    const isAlreadyMaint = stSel && stSel.value === 'maintenance';
+    hint.innerHTML = hasFail ? `
+      <div style="background:rgba(225,29,72,0.08); border:1px dashed #E11D48; border-radius:8px; padding:7px 9px; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; font-size:11.5px; font-weight:800; color:#BE123C;">
+        <span><i class="fa-solid fa-triangle-exclamation"></i> ${isAlreadyMaint ? 'Xe sẽ được chuyển sang trạng thái Đang sửa chữa khi lưu.' : 'Xe có hạng mục Lỗi — nên chuyển trạng thái sang Đang sửa chữa!'}</span>
+        ${(stSel && !isAlreadyMaint) ? `<button type="button" class="btn btn-red btn-sm" onclick="quickSetFleetCheckStatusMaint()" style="padding:4px 9px; font-size:11px; font-weight:800;">Chuyển Đang sửa</button>` : ''}
+      </div>` : '';
+  }
 };
 
 window.setAllFleetCheckItemsOk = function() { Object.keys(window._tempCheckItemsState || {}).forEach(k => window.setFleetCheckItem(k, 'ok')); };
@@ -21713,12 +21702,17 @@ window.setFleetCheckItem = function(key, val) {
   window.syncFleetNotesRequiredUI();
 };
 
-window.applyQuickFleetDate = function(targetInputId, addDays = 0, addMonths = 0, baseInputId = '') {
+// Nối tiếp từ hạn cũ nếu extendFromExisting = true và hạn cũ còn lớn hơn ngày lập phiếu
+window.applyQuickFleetDate = function(targetInputId, addDays = 0, addMonths = 0, baseInputId = '', extendFromExisting = false) {
   const inp = document.getElementById(targetInputId);
   if (!inp) return;
-  const baseVal = (baseInputId && document.getElementById(baseInputId)?.value)
+  const refVal = (baseInputId && document.getElementById(baseInputId)?.value)
     || document.getElementById('fcDate')?.value
     || window.getVnTodayAndMonth().todayStr;
+  let baseVal = refVal;
+  if (extendFromExisting && inp.value && /^\d{4}-\d{2}-\d{2}$/.test(inp.value) && inp.value > refVal) {
+    baseVal = inp.value;
+  }
   inp.value = window.addDaysToYmd(baseVal, addDays, addMonths);
   if (targetInputId === 'fcNextMaintDate') {
     const chk = document.getElementById('fcAutoRollMaintDate');
@@ -21759,22 +21753,41 @@ window.saveFleetCheckLog = async function(e, vehicleId, editLogId = '') {
     if (!perm.allowed) return alert('⛔ ' + perm.reason);
   }
 
-  const unit = v.meterUnit || (v.type === 'forklift' ? 'giờ' : 'km');
+  const meta = window.getFleetVehicleTypeMeta(v.type);
+  const unit = v.meterUnit || meta.meterUnit;
+  const logType = document.getElementById('fcLogType').value;
+  const isPaperLog = logType === 'Gia hạn Đăng kiểm / Bảo hiểm';
   const checkDate = document.getElementById('fcDate').value;
   const newMeter = window.parseFleetNum(document.getElementById('fcMeter')?.value);
   const costVal = window.parseFleetNum(document.getElementById('fcCost')?.value);
+  const vendorName = (document.getElementById('fcVendorName')?.value || '').trim();
+  const paymentMethod = document.getElementById('fcPayMethod')?.value || '';
+  const hasVatInvoice = Boolean(document.getElementById('fcHasVat')?.checked);
   const notesVal = (document.getElementById('fcNotes')?.value || '').trim();
-  const template = FLEET_CHECKLIST_TEMPLATES[v.type] || FLEET_CHECKLIST_TEMPLATES.truck;
-  const checklistSummary = template.map(item => ({ key: item.key, label: item.label, result: window._tempCheckItemsState[item.key] || 'ok' }));
+
+  // Phiếu Gia hạn giấy tờ KHÔNG lưu checklist kỹ thuật để tránh xóa nhầm lỗi kỹ thuật của xe
+  const template = FLEET_CHECKLIST_TEMPLATES[meta.key] || FLEET_CHECKLIST_TEMPLATES.truck;
+  const checklistSummary = isPaperLog
+    ? []
+    : template.map(item => ({ key: item.key, label: item.label, result: window._tempCheckItemsState[item.key] || 'ok' }));
   const failItems = checklistSummary.filter(c => c.result === 'fail').map(c => c.label);
-  if (failItems.length > 0 && !notesVal) { document.getElementById('fcNotes')?.focus(); return alert(`⚠️ Mục lỗi: ${failItems.join(', ')}.\nVui lòng ghi chú tình trạng lỗi!`); }
+  if (failItems.length > 0 && !notesVal) {
+    document.getElementById('fcNotes')?.focus();
+    return alert(`⚠️ Mục lỗi: ${failItems.join(', ')}.\nVui lòng ghi chú tình trạng lỗi!`);
+  }
+
+  // CHỐT CHẶN TUYỆT ĐỐI: Không cho phép chốt mốc Bảo dưỡng lớn khi đồng hồ = 0
+  const resetMaint = Boolean(document.getElementById('fcResetMaintMeter')?.checked);
+  if (resetMaint && newMeter <= 0) {
+    document.getElementById('fcMeter')?.focus();
+    return alert(`⛔ Bạn đang tick "Đã bảo dưỡng lớn" nhưng ${v.type === 'forklift' ? 'Số giờ máy' : 'Số KM (ODO)'} đang bằng 0!\nVui lòng nhập chính xác chỉ số đồng hồ hiện tại rồi lưu lại.`);
+  }
 
   const curMeter = Number(v.currentMeter || 0);
-  if (!isEdit && curMeter > 0) {
-    const maxJump = v.type === 'forklift' ? 300 : 5000;
+  if (!isEdit && curMeter > 0 && newMeter > 0) {
     if (newMeter < curMeter) {
       if (!(await window.showCustomConfirm("Số Đồng Hồ Nhỏ Hơn Hiện Tại", `Nhập ${newMeter.toLocaleString('en-US')} < đang lưu ${curMeter.toLocaleString('en-US')} ${unit}. Vẫn lưu?`, "fa-triangle-exclamation", "Vẫn lưu", "Kiểm tra lại"))) return;
-    } else if (newMeter - curMeter > maxJump) {
+    } else if (newMeter - curMeter > meta.maxJumpMeter) {
       if (!(await window.showCustomConfirm("Số Đồng Hồ Tăng Đột Biến", `Tăng thêm ${(newMeter - curMeter).toLocaleString('en-US')} ${unit}. Số này có đúng không?`, "fa-triangle-exclamation", "Đúng, Lưu ngay", "Sửa lại"))) return;
     }
   }
@@ -21785,7 +21798,8 @@ window.saveFleetCheckLog = async function(e, vehicleId, editLogId = '') {
   const logPayload = {
     ...(oldLog || {}),
     id: logId, vehicleId: v.id, plateNumber: v.plateNumber, vehicleName: v.name, vehicleType: v.type,
-    logType: document.getElementById('fcLogType').value, checkDate, meterReading: newMeter, meterUnit: unit, cost: costVal,
+    logType, checkDate, meterReading: newMeter, meterUnit: unit, cost: costVal,
+    vendorName, paymentMethod, hasVatInvoice,
     checklist: checklistSummary, photos: window._tempCheckPhotos.map(p => p.dataUrl), notes: notesVal,
     createdUid: oldLog ? (oldLog.createdUid || actor.uid) : actor.uid,
     createdDateVn: oldLog ? (oldLog.createdDateVn || oldLog.checkDate || actor.todayStr) : actor.todayStr,
@@ -21797,7 +21811,7 @@ window.saveFleetCheckLog = async function(e, vehicleId, editLogId = '') {
 
   let auditDiff = [], auditReason = '';
   if (isEdit && oldLog) {
-    auditDiff = window.computeFleetAuditDiff(oldLog, logPayload, ['logType','checkDate','meterReading','cost','notes']);
+    auditDiff = window.computeFleetAuditDiff(oldLog, logPayload, ['logType','checkDate','meterReading','cost','vendorName','paymentMethod','hasVatInvoice','notes']);
     auditReason = await window.promptFleetAuditReason({
       title: `Xác Nhận Sửa Phiếu [${v.plateNumber}]`,
       message: auditDiff.length > 0
@@ -21812,46 +21826,80 @@ window.saveFleetCheckLog = async function(e, vehicleId, editLogId = '') {
   if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Đang lưu...'; }
 
   const otherLogs = (window.fleetLogs || []).filter(l => l.vehicleId === v.id && l.id !== logId && !l.isDeleted);
-  const newestLog = [logPayload, ...otherLogs].sort((a, b) => String(b.checkDate || '').localeCompare(String(a.checkDate || '')) || String(b.createdAt || '').localeCompare(String(a.createdAt || '')))[0];
-  const isNewest = Boolean(newestLog && newestLog.id === logId);
+  const allAfterSave = [logPayload, ...otherLogs].sort((a, b) => String(b.checkDate || '').localeCompare(String(a.checkDate || '')) || String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  const newestTechLog = allAfterSave.find(l => FLEET_TECH_LOG_TYPES.includes(l.logType) && Array.isArray(l.checklist) && l.checklist.length > 0) || null;
+  const isNewestTech = Boolean(newestTechLog && newestTechLog.id === logId);
 
   let vehiclePatch = null;
-  if (!window._fleetCheckIsOldLog && isNewest) {
-    const resetMaint = Boolean(document.getElementById('fcResetMaintMeter')?.checked);
+  if (!window._fleetCheckIsOldLog) {
+    const patch = { updatedAt: nowIso };
+    let hasAnyChange = false;
+
+    // 1. Cập nhật trạng thái kỹ thuật CHỈ từ phiếu kiểm tra/bảo trì kỹ thuật mới nhất
+    if (!isPaperLog && isNewestTech) {
+      patch.lastCheckDate = newestTechLog.checkDate || '';
+      patch.lastLogType = newestTechLog.logType || '';
+      patch.lastCheckIssues = {
+        failItems: newestTechLog.checklist.filter(c => c.result === 'fail').map(c => c.label),
+        watchItems: newestTechLog.checklist.filter(c => c.result === 'watch').map(c => c.label),
+        checkDate: newestTechLog.checkDate || ''
+      };
+      hasAnyChange = true;
+    }
+
+    // 2. Cập nhật chỉ số đồng hồ & ngày nhập KM (không giảm nhầm khi nhập phiếu giấy tờ để 0)
+    if (newMeter > 0) {
+      const resolvedMeter = isEdit
+        ? Math.max(otherLogs.reduce((m, l) => Math.max(m, Number(l.meterReading || 0)), 0), newMeter)
+        : Math.max(curMeter, newMeter);
+      patch.currentMeter = resolvedMeter;
+      if (!v.lastMeterUpdatedDate || checkDate >= v.lastMeterUpdatedDate) {
+        patch.lastMeterUpdatedDate = checkDate;
+      }
+      if (resetMaint) {
+        patch.lastMaintMeter = newMeter;
+        patch.lastMaintDate = checkDate;
+      } else if (Number(v.lastMaintMeter || 0) === 0) {
+        patch.lastMaintMeter = newMeter;
+        if (!v.lastMaintDate) patch.lastMaintDate = checkDate;
+      }
+      hasAnyChange = true;
+    }
+
+    // 3. Cập nhật lịch hẹn bảo trì theo ngày (nếu không phải phiếu chỉ gia hạn giấy tờ)
     const autoRollChecked = Boolean(document.getElementById('fcAutoRollMaintDate')?.checked);
     const intervalDays = Number(v.maintIntervalDays || 0);
-    let newNextMaintDate = document.getElementById('fcNextMaintDate')?.value || '';
-    if (autoRollChecked && intervalDays > 0) newNextMaintDate = window.addDaysToYmd(checkDate, intervalDays);
-
-    let resolvedMeter = Math.max(curMeter, newMeter);
-    if (isEdit) {
-      const maxOtherMeter = otherLogs.reduce((m, l) => Math.max(m, Number(l.meterReading || 0)), 0);
-      resolvedMeter = Math.max(maxOtherMeter, newMeter);
+    if (!isPaperLog) {
+      let newNextMaintDate = document.getElementById('fcNextMaintDate')?.value || '';
+      if (autoRollChecked && intervalDays > 0) newNextMaintDate = window.addDaysToYmd(checkDate, intervalDays);
+      if (newNextMaintDate !== (v.nextMaintDate || '')) {
+        patch.nextMaintDate = newNextMaintDate;
+        hasAnyChange = true;
+      }
     }
 
-    vehiclePatch = {
-      currentMeter: resolvedMeter, nextMaintDate: newNextMaintDate,
-      inspectionExpiry: document.getElementById('fcNewInsp')?.value || '',
-      insuranceExpiry: document.getElementById('fcNewIns')?.value || '',
-      lastCheckDate: newestLog?.checkDate || '', lastLogType: newestLog?.logType || '',
-      lastCheckIssues: {
-        failItems: (newestLog?.checklist || []).filter(c => c.result === 'fail').map(c => c.label),
-        watchItems: (newestLog?.checklist || []).filter(c => c.result === 'watch').map(c => c.label),
-        checkDate: newestLog?.checkDate || ''
-      },
-      updatedAt: nowIso
-    };
-    if (v.type !== 'forklift') vehiclePatch.roadFeeExpiry = document.getElementById('fcNewRoadFee')?.value || '';
-    if (newMeter > 0) vehiclePatch.lastMeterUpdatedDate = checkDate;
-    if (resetMaint) { vehiclePatch.lastMaintMeter = newMeter; vehiclePatch.lastMaintDate = checkDate; }
-    else if (Number(v.lastMaintMeter || 0) === 0 && newMeter > 0) {
-      vehiclePatch.lastMaintMeter = newMeter;
-      if (!v.lastMaintDate) vehiclePatch.lastMaintDate = checkDate;
+    // 4. Cập nhật hạn Giấy tờ CHỈ khi lập phiếu Gia hạn giấy tờ hoặc người dùng mở rộng phần Giấy tờ
+    if (isPaperLog || window._fleetCheckAdvancedExpanded) {
+      const nInsp = document.getElementById('fcNewInsp')?.value || '';
+      const nIns = document.getElementById('fcNewIns')?.value || '';
+      if (nInsp !== (v.inspectionExpiry || '')) { patch.inspectionExpiry = nInsp; hasAnyChange = true; }
+      if (nIns !== (v.insuranceExpiry || '')) { patch.insuranceExpiry = nIns; hasAnyChange = true; }
+      if (meta.hasRoadFee) {
+        const nRoad = document.getElementById('fcNewRoadFee')?.value || '';
+        if (nRoad !== (v.roadFeeExpiry || '')) { patch.roadFeeExpiry = nRoad; hasAnyChange = true; }
+      }
     }
+
+    // 5. Cập nhật trạng thái xe (Admin / Manager)
     if (window.isFleetHighLevel()) {
       const stSel = document.getElementById('fcVehicleStatus');
-      if (stSel?.value) vehiclePatch.status = stSel.value;
+      if (stSel?.value && stSel.value !== (v.status || 'active')) {
+        patch.status = stSel.value;
+        hasAnyChange = true;
+      }
     }
+
+    if (hasAnyChange) vehiclePatch = patch;
   }
 
   try {
@@ -21867,12 +21915,12 @@ window.saveFleetCheckLog = async function(e, vehicleId, editLogId = '') {
         entityTitle: `${v.plateNumber} • ${logPayload.logType} (${formatDateDDMMYYYY(checkDate)})`,
         diff: auditDiff, reason: auditReason
       });
-    } else if (costVal > 0 || failItems.length > 0) {
+    } else if (costVal > 0 || failItems.length > 0 || isPaperLog || resetMaint) {
       window.appendFleetAuditToBatch(batch, {
         action: 'CREATE', entityType: 'log', entityId: logId,
         entityTitle: `${v.plateNumber} • ${logPayload.logType} (${formatDateDDMMYYYY(checkDate)})`,
-        diff: [{ field: 'cost', label: 'Lập phiếu mới', before: '0', after: `${costVal.toLocaleString('en-US')} đ • ${newMeter.toLocaleString('en-US')} ${unit}` }],
-        reason: notesVal || 'Lập phiếu kiểm tra / bảo trì'
+        diff: [{ field: 'cost', label: logPayload.logType, before: '0', after: `${costVal.toLocaleString('en-US')} đ${newMeter > 0 ? ` • ${newMeter.toLocaleString('en-US')} ${unit}` : ''}${vendorName ? ` • ${vendorName}` : ''}` }],
+        reason: notesVal || logPayload.logType
       });
     }
     await batch.commit();
@@ -21908,10 +21956,17 @@ window.openVehicleHistoryModal = function(vehicleId) {
   if (!v) return;
   const isHighLevel = window.isFleetHighLevel(), winLabel = window.getFleetWindowLabel();
   const allLogs = window.fleetLogs.filter(l => l.vehicleId === vehicleId && !l.isDeleted);
-  const totalCost = allLogs.reduce((s, l) => s + Number(l.cost || 0), 0);
+  const totalCompanyCost = allLogs.reduce((s, l) => s + window.getFleetFineCostSplit(l).companyCost, 0);
   const filterMode = window._fleetHistoryFilter || 'all';
   const safeVehId = window.escJsStr(v.id), safePlate = window.escJsStr(v.plateNumber || '');
-  const logs = allLogs.filter(l => filterMode === 'issues' ? (l.checklist || []).some(c => c.result !== 'ok') : (filterMode === 'maint' ? ['Bảo dưỡng định kỳ','Sửa chữa / Thay phụ tùng','Châm nước cất / Kiểm tra bình'].includes(l.logType) : (filterMode === 'papers' ? l.logType === 'Gia hạn Đăng kiểm / Bảo hiểm' : true)));
+  const logs = allLogs.filter(l => {
+    if (filterMode === 'issues') return (l.checklist || []).some(c => c.result !== 'ok') || (l.logType === 'Phạt nguội / Vi phạm GT' && l.fineStatus !== 'paid');
+    if (filterMode === 'maint') return ['Bảo dưỡng định kỳ','Sửa chữa / Thay phụ tùng','Châm nước cất / Kiểm tra bình','Kiểm tra định kỳ'].includes(l.logType);
+    if (filterMode === 'fuel') return l.logType === 'Đổ xăng / dầu';
+    if (filterMode === 'papers') return l.logType === 'Gia hạn Đăng kiểm / Bảo hiểm';
+    if (filterMode === 'other') return ['Phí cầu đường / VETC / Bến bãi','Phạt nguội / Vi phạm GT','Bàn giao xe'].includes(l.logType);
+    return true;
+  });
   const mc = document.getElementById('dynamicModalContainer');
   if (!mc) return;
 
@@ -21931,26 +21986,67 @@ window.openVehicleHistoryModal = function(vehicleId) {
 
   mc.innerHTML = `
     <div class="modal" style="display:flex; z-index:999999;" onclick="if(event.target === this) closeDynamicModal()">
-      <div class="modal-content fullscreen-modal" style="max-width:680px; padding:16px !important;">
+      <div class="modal-content fullscreen-modal" style="max-width:700px; padding:16px !important;">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; border-bottom:1px solid var(--card-border); padding-bottom:10px; flex-shrink:0;">
-          <div><h3 style="font-size:16px; font-weight:900; color:var(--primary); margin:0;"><i class="fa-solid fa-clock-rotate-left"></i> Nhật Ký: ${window.escHtml(v.plateNumber)}</h3><div style="font-size:12px; color:var(--text-muted); font-weight:700;">${allLogs.length} phiếu (${winLabel})${isHighLevel ? ` • Chi phí: <b style="color:var(--rose);">${totalCost.toLocaleString('en-US')} đ</b>` : ''}</div></div>
+          <div>
+            <h3 style="font-size:16px; font-weight:900; color:var(--primary); margin:0;"><i class="fa-solid fa-clock-rotate-left"></i> Nhật Ký: ${window.escHtml(v.plateNumber)}</h3>
+            <div style="font-size:12px; color:var(--text-muted); font-weight:700;">${allLogs.length} phiếu (${winLabel})${isHighLevel ? ` • Chi phí CTy: <b style="color:var(--rose);">${totalCompanyCost.toLocaleString('en-US')} đ</b>` : ''}</div>
+          </div>
           <button type="button" class="sales-ghost-btn" onclick="closeDynamicModal()">✖ Đóng</button>
         </div>
-        <div class="sales-seg-track" style="margin-bottom:10px; flex-shrink:0;">
-          <button type="button" class="sales-seg-btn ${filterMode==='all'?'active':''}" onclick="window._fleetHistoryFilter='all'; openVehicleHistoryModal('${safeVehId}');">Tất cả (${allLogs.length})</button>
-          <button type="button" class="sales-seg-btn ${filterMode==='issues'?'active':''}" onclick="window._fleetHistoryFilter='issues'; openVehicleHistoryModal('${safeVehId}');">Có lỗi</button>
-          <button type="button" class="sales-seg-btn ${filterMode==='maint'?'active':''}" onclick="window._fleetHistoryFilter='maint'; openVehicleHistoryModal('${safeVehId}');">Bảo dưỡng</button>
-          <button type="button" class="sales-seg-btn ${filterMode==='papers'?'active':''}" onclick="window._fleetHistoryFilter='papers'; openVehicleHistoryModal('${safeVehId}');">Giấy tờ</button>
+
+        <div class="fleet-chip-row" style="margin-bottom:10px; flex-shrink:0;">
+          <button type="button" class="fleet-chip ${filterMode==='all'?'active':''}" onclick="window._fleetHistoryFilter='all'; openVehicleHistoryModal('${safeVehId}');">Tất cả (${allLogs.length})</button>
+          <button type="button" class="fleet-chip ${filterMode==='maint'?'active':''}" onclick="window._fleetHistoryFilter='maint'; openVehicleHistoryModal('${safeVehId}');">Bảo dưỡng / Sửa</button>
+          <button type="button" class="fleet-chip ${filterMode==='fuel'?'active':''}" onclick="window._fleetHistoryFilter='fuel'; openVehicleHistoryModal('${safeVehId}');">⛽ Xăng dầu</button>
+          <button type="button" class="fleet-chip ${filterMode==='papers'?'active':''}" onclick="window._fleetHistoryFilter='papers'; openVehicleHistoryModal('${safeVehId}');">📄 Giấy tờ</button>
+          <button type="button" class="fleet-chip ${filterMode==='other'?'active':''}" onclick="window._fleetHistoryFilter='other'; openVehicleHistoryModal('${safeVehId}');">🛣️ BOT / Phạt / BG</button>
+          <button type="button" class="fleet-chip ${filterMode==='issues'?'active':''}" data-kind="forklift" onclick="window._fleetHistoryFilter='issues'; openVehicleHistoryModal('${safeVehId}');">Có lỗi</button>
         </div>
+
         <div style="flex:1; overflow-y:auto; display:flex; flex-direction:column; gap:10px;">
           ${logs.length > 0 ? logs.map(log => {
             const failItems = (log.checklist || []).filter(c => c.result === 'fail'), watchItems = (log.checklist || []).filter(c => c.result === 'watch');
+            const isFuel = log.logType === 'Đổ xăng / dầu', isFine = log.logType === 'Phạt nguội / Vi phạm GT', isHandover = log.logType === 'Bàn giao xe';
             const safeLogId = window.escJsStr(log.id);
+            const editPerm = window.canUserModifyFleetLog(log, 'edit');
+            const delPerm = window.canUserModifyFleetLog(log, 'delete');
+            const leftCol = isFuel ? '#D97706' : (isFine ? (log.fineStatus === 'paid' ? '#059669' : '#E11D48') : (isHandover ? '#0284C7' : (failItems.length > 0 ? '#E11D48' : (watchItems.length > 0 ? '#D97706' : '#059669'))));
+
+            let extraHtml = '';
+            if (isFuel) {
+              const dist = Number(log.fuelDistance || 0) || (log.fuelMode === 'monthly' && Number(log.fuelStartMeter || 0) > 0 && Number(log.meterReading || 0) > Number(log.fuelStartMeter || 0) ? Number(log.meterReading) - Number(log.fuelStartMeter) : 0);
+              extraHtml = `<div style="font-size:12px; background:rgba(217,119,6,0.08); padding:6px 9px; border-radius:8px;">⛽ <b>${Number(log.fuelLiters || 0)} L</b> (${window.escHtml(log.fuelType || 'Dầu DO')}) • <b>${Number(log.fuelUnitPrice || 0).toLocaleString('en-US')} đ/L</b>${log.fuelMode === 'monthly' && log.fuelStartMeter > 0 ? ` • ODO: <b>${Number(log.fuelStartMeter).toLocaleString('en-US')} ➔ ${Number(log.meterReading || 0).toLocaleString('en-US')}</b> (+${dist.toLocaleString('en-US')})` : ''}</div>`;
+            } else if (isFine) {
+              extraHtml = `<div style="font-size:12px; background:${log.fineStatus==='paid'?'rgba(16,185,129,0.08)':'rgba(225,29,72,0.08)'}; padding:6px 9px; border-radius:8px;">${log.fineStatus==='paid'?'🟢 Đã nộp':'🔴 Chưa nộp'} • TX: <b>${window.escHtml(log.responsibleDriverName || '—')}</b> (${log.finePayer==='company'?'CTy chịu':(log.finePayer==='split'?'Chia 50/50':'TX chịu')})</div>`;
+            } else if (isHandover) {
+              extraHtml = `<div style="font-size:12px; background:rgba(2,132,199,0.08); padding:6px 9px; border-radius:8px;">🤝 <b>${window.escHtml(log.handoverFromDriverName || 'Kho')}</b> ➔ <b style="color:#0284C7;">${window.escHtml(log.handoverToDriverName || '')}</b>${log.handoverFuelLevel ? ` • Dầu: ${window.escHtml(log.handoverFuelLevel)}` : ''}</div>`;
+            }
+
+            const techStatusHtml = Array.isArray(log.checklist) && log.checklist.length > 0
+              ? ((failItems.length > 0 || watchItems.length > 0)
+                ? `<div style="display:flex; gap:5px; flex-wrap:wrap;">${failItems.map(c => `<span style="background:rgba(225,29,72,0.1); color:#E11D48; padding:2px 7px; border-radius:6px; font-size:11px; font-weight:800;">Lỗi: ${window.escHtml(c.label)}</span>`).join('')}${watchItems.map(c => `<span style="background:rgba(217,119,6,0.12); color:#B45309; padding:2px 7px; border-radius:6px; font-size:11px; font-weight:800;">TD: ${window.escHtml(c.label)}</span>`).join('')}</div>`
+                : `<div style="font-size:11.5px; color:#059669; font-weight:700;">✓ Đạt toàn bộ hạng mục kiểm tra.</div>`)
+              : '';
+
             return `
-              <div style="background:var(--card-bg); border:1px solid var(--card-border); border-left:4px solid ${failItems.length>0?'#E11D48':(watchItems.length>0?'#D97706':'#059669')}; border-radius:12px; padding:12px; display:flex; flex-direction:column; gap:8px;">
-                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;"><span style="background:var(--prod-code-bg); color:var(--primary); padding:3px 8px; border-radius:6px; font-size:12px; font-weight:800;">${window.escHtml(log.logType)}</span><div style="display:flex; align-items:center; gap:6px;"><span style="font-size:12px; color:var(--text-muted); font-weight:700;">${formatDateDDMMYYYY(log.checkDate)}</span>${isHighLevel ? `<button type="button" class="sales-ghost-btn" onclick="openEditAnyFleetLog('${safeLogId}')" style="padding:3px 8px; color:#D97706;">Sửa</button><button type="button" class="sales-ghost-btn" onclick="deleteFleetLogItem('${safeLogId}','${safeVehId}')" style="padding:3px 7px; color:#E11D48;"><i class="fa-solid fa-trash"></i></button>` : ''}</div></div>
-                <div style="display:flex; justify-content:space-between; font-size:12.5px; color:var(--text-muted); flex-wrap:wrap; gap:6px;"><span>Đồng hồ: <b>${Number(log.meterReading || 0).toLocaleString('en-US')} ${window.escHtml(log.meterUnit || '')}</b></span>${isHighLevel ? `<span>Chi phí: <b style="color:var(--rose);">${Number(log.cost || 0).toLocaleString('en-US')} đ</b></span>` : ''}<span>KT: <b>${window.escHtml(log.inspectorName || log.inspectorCode || '')}</b></span></div>
-                ${(failItems.length > 0 || watchItems.length > 0) ? `<div style="display:flex; gap:5px; flex-wrap:wrap;">${failItems.map(c => `<span style="background:rgba(225,29,72,0.1); color:#E11D48; padding:2px 7px; border-radius:6px; font-size:11px; font-weight:800;">Lỗi: ${window.escHtml(c.label)}</span>`).join('')}${watchItems.map(c => `<span style="background:rgba(217,119,6,0.12); color:#B45309; padding:2px 7px; border-radius:6px; font-size:11px; font-weight:800;">TD: ${window.escHtml(c.label)}</span>`).join('')}</div>` : `<div style="font-size:11.5px; color:#059669; font-weight:700;">✓ Đạt toàn bộ hạng mục.</div>`}
+              <div style="background:var(--card-bg); border:1px solid var(--card-border); border-left:4px solid ${leftCol}; border-radius:12px; padding:12px; display:flex; flex-direction:column; gap:7px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
+                  <span style="background:var(--prod-code-bg); color:var(--primary); padding:3px 8px; border-radius:6px; font-size:12px; font-weight:800;">${window.escHtml(log.logType)}</span>
+                  <div style="display:flex; align-items:center; gap:6px;">
+                    <span style="font-size:12px; color:var(--text-muted); font-weight:700;">${formatDateDDMMYYYY(log.checkDate)}</span>
+                    ${(isHighLevel && !isHandover && editPerm.allowed) ? `<button type="button" class="sales-ghost-btn" onclick="openEditAnyFleetLog('${safeLogId}')" style="padding:3px 8px; color:#D97706;">Sửa</button>` : ''}
+                    ${(isHighLevel && delPerm.allowed) ? `<button type="button" class="sales-ghost-btn" onclick="deleteFleetLogItem('${safeLogId}','${safeVehId}')" style="padding:3px 7px; color:#E11D48;"><i class="fa-solid fa-trash"></i></button>` : ''}
+                  </div>
+                </div>
+                <div style="display:flex; justify-content:space-between; font-size:12.5px; color:var(--text-muted); flex-wrap:wrap; gap:6px;">
+                  <span>Đồng hồ: <b>${Number(log.meterReading || 0).toLocaleString('en-US')} ${window.escHtml(log.meterUnit || '')}</b></span>
+                  ${isHighLevel ? `<span>Chi phí: <b style="color:var(--rose);">${Number(log.cost || 0).toLocaleString('en-US')} đ</b></span>` : ''}
+                  <span>Lập: <b>${window.escHtml(log.inspectorName || log.inspectorCode || '')}</b></span>
+                </div>
+                ${extraHtml}
+                ${(log.vendorName || log.paymentMethod || log.hasVatInvoice) ? `<div style="font-size:11.5px; color:var(--text-muted); display:flex; gap:8px; flex-wrap:wrap;">${log.vendorName ? `<span>🏪 <b>${window.escHtml(log.vendorName)}</b></span>` : ''}${log.paymentMethod ? `<span>💳 ${window.escHtml(log.paymentMethod)}</span>` : ''}${log.hasVatInvoice ? `<span style="color:#047857; font-weight:800;">✓ Có VAT</span>` : ''}</div>` : ''}
+                ${techStatusHtml}
                 ${log.notes ? `<div style="font-size:12.5px; background:var(--bg-dark); padding:8px; border-radius:8px; white-space:pre-line;">${window.escHtml(log.notes)}</div>` : ''}
                 ${Array.isArray(log.photos) && log.photos.length > 0 ? `<div style="display:flex; gap:8px; flex-wrap:wrap;">${log.photos.map((src, i) => `<img src="${src}" onclick="openImageLightbox(window.fleetLogs.find(x=>x.id==='${safeLogId}')?.photos[${i}], '${safePlate} - ${formatDateDDMMYYYY(log.checkDate)}')" style="width:74px; height:74px; border-radius:8px; object-fit:cover; border:1px solid var(--card-border); cursor:zoom-in;" loading="lazy">`).join('')}</div>` : ''}
               </div>`;
@@ -23447,6 +23543,7 @@ const FLEET_AUDIT_LABELS = {
   isFullTank: 'Đổ đầy bình', fuelStartMeter: 'ODO đầu tháng', tollKind: 'Hạng mục phí',
   fineStatus: 'Trạng thái phạt', finePayer: 'Bên chịu phạt', responsibleDriverName: 'TX vi phạm',
   fineLocation: 'Địa điểm vi phạm', fineDecisionNo: 'Số QĐ phạt',
+  vendorName: 'Gara / Nhà cung cấp', paymentMethod: 'Hình thức thanh toán', hasVatInvoice: 'Hóa đơn VAT',
   approvalStatus: 'Trạng thái duyệt', notes: 'Ghi chú', _photoCount: 'Số ảnh đính kèm'
 };
 
@@ -23940,26 +24037,41 @@ window.restoreFleetTrashItem = async function(kind, itemId) {
       ? window.getFleetActorInfo()
       : { uid: currentUser?.uid || '', code: currentUser?.code || '', name: currentUser?.name || '' };
 
-    const remaining = (window.fleetLogs || []).filter(l => String(l.id) !== String(logId) && l.vehicleId === targetVehId && !l.isDeleted);
-    const newest = remaining[0] || null;
+    const remaining = (window.fleetLogs || [])
+      .filter(l => String(l.id) !== String(logId) && l.vehicleId === targetVehId && !l.isDeleted)
+      .sort((a, b) => String(b.checkDate || '').localeCompare(String(a.checkDate || '')) || String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    const newestTech = remaining.find(l => FLEET_TECH_LOG_TYPES.includes(l.logType) && Array.isArray(l.checklist) && l.checklist.length > 0) || null;
+    const newestFuel = remaining.find(l => l.logType === 'Đổ xăng / dầu') || null;
+    const newestMeterLog = remaining.find(l => Number(l.meterReading || 0) > 0) || null;
     const v = (window.fleetVehicles || []).find(x => x.id === targetVehId);
     const nowIso = new Date().toISOString();
 
-    const vehPatch = {
-      lastCheckDate: newest?.checkDate || '',
-      lastLogType: newest?.logType || '',
-      lastCheckIssues: newest ? {
-        failItems: (newest.checklist || []).filter(c => c.result === 'fail').map(c => c.label),
-        watchItems: (newest.checklist || []).filter(c => c.result === 'watch').map(c => c.label),
-        checkDate: newest.checkDate || ''
-      } : { failItems: [], watchItems: [], checkDate: '' },
-      updatedAt: nowIso
-    };
-    if (v && Number(deletedLog.meterReading || 0) >= Number(v.currentMeter || 0) && remaining.length > 0) {
-      vehPatch.currentMeter = remaining.reduce((m, l) => Math.max(m, Number(l.meterReading || 0)), Number(v.lastMaintMeter || 0));
-    }
-    if (deletedLog.logType === 'Phạt nguội / Vi phạm GT') {
-      vehPatch.unpaidFinesCount = remaining.filter(l => l.logType === 'Phạt nguội / Vi phạm GT' && l.fineStatus !== 'paid').length;
+    const vehPatch = { updatedAt: nowIso };
+    if (v) {
+      if (FLEET_TECH_LOG_TYPES.includes(deletedLog.logType)) {
+        vehPatch.lastCheckDate = newestTech?.checkDate || '';
+        vehPatch.lastLogType = newestTech?.logType || '';
+        vehPatch.lastCheckIssues = newestTech ? {
+          failItems: newestTech.checklist.filter(c => c.result === 'fail').map(c => c.label),
+          watchItems: newestTech.checklist.filter(c => c.result === 'watch').map(c => c.label),
+          checkDate: newestTech.checkDate || ''
+        } : { failItems: [], watchItems: [], checkDate: '' };
+      }
+      if (deletedLog.logType === 'Đổ xăng / dầu') {
+        vehPatch.lastFuelDate = newestFuel?.checkDate || '';
+        vehPatch.lastFuelMeter = Number(newestFuel?.meterReading || 0);
+      }
+      if (Number(deletedLog.meterReading || 0) > 0) {
+        if (Number(deletedLog.meterReading) >= Number(v.currentMeter || 0)) {
+          vehPatch.currentMeter = remaining.reduce((m, l) => Math.max(m, Number(l.meterReading || 0)), Number(v.lastMaintMeter || 0));
+        }
+        if (deletedLog.checkDate && deletedLog.checkDate === v.lastMeterUpdatedDate) {
+          vehPatch.lastMeterUpdatedDate = newestMeterLog?.checkDate || v.lastMaintDate || '';
+        }
+      }
+      if (deletedLog.logType === 'Phạt nguội / Vi phạm GT') {
+        vehPatch.unpaidFinesCount = remaining.filter(l => l.logType === 'Phạt nguội / Vi phạm GT' && l.fineStatus !== 'paid').length;
+      }
     }
 
     const batch = writeBatch(db);
@@ -24093,17 +24205,20 @@ window.exportFleetExcel = function() {
   const sheetFuelTco = (window.fleetVehicles || []).map(v => {
     const fs = window.computeVehicleFuelStats(v, targetMonth);
     const vLogs = (window.fleetLogs || []).filter(l => !l.isDeleted && l.vehicleId === v.id && (!targetMonth || String(l.checkDate || '').startsWith(targetMonth)));
-    let cMaint = 0, cRepair = 0, cPaper = 0, cTollFine = 0;
+    let cMaint = 0, cRepair = 0, cPaper = 0, cTollFineCompany = 0, cDriverRecovery = 0;
     vLogs.forEach(l => {
-      const c = Number(l.cost || 0);
-      if (l.logType === 'Sửa chữa / Thay phụ tùng') cRepair += c;
-      else if (l.logType === 'Gia hạn Đăng kiểm / Bảo hiểm') cPaper += c;
-      else if (l.logType === 'Phí cầu đường / VETC / Bến bãi' || l.logType === 'Phạt nguội / Vi phạm GT') cTollFine += c;
-      else if (l.logType !== 'Đổ xăng / dầu') cMaint += c;
+      if (l.logType === 'Đổ xăng / dầu') return;
+      const { companyCost, driverCost } = window.getFleetFineCostSplit(l);
+      cDriverRecovery += driverCost;
+      if (l.logType === 'Sửa chữa / Thay phụ tùng') cRepair += companyCost;
+      else if (l.logType === 'Gia hạn Đăng kiểm / Bảo hiểm') cPaper += companyCost;
+      else if (l.logType === 'Phí cầu đường / VETC / Bến bãi' || l.logType === 'Phạt nguội / Vi phạm GT') cTollFineCompany += companyCost;
+      else cMaint += companyCost;
     });
-    const totalTco = fs.totalCost + cMaint + cRepair + cPaper + cTollFine;
+    const totalCompanyTco = fs.totalCost + cMaint + cRepair + cPaper + cTollFineCompany;
     return {
       "Kỳ Báo Cáo": targetMonth || 'Tất cả',
+      "Loại Xe": window.getFleetVehicleTypeMeta(v.type).label,
       "Biển Số": v.plateNumber || '',
       "Tên Xe": v.name || '',
       "Tổng Lít Dầu": Number(fs.totalLiters.toFixed(2)),
@@ -24113,25 +24228,37 @@ window.exportFleetExcel = function() {
       "Bảo Dưỡng (VNĐ)": cMaint,
       "Sửa Chữa / PT (VNĐ)": cRepair,
       "Giấy Tờ / ĐK (VNĐ)": cPaper,
-      "Cầu Đường & Phạt (VNĐ)": cTollFine,
-      "Tổng Chi Phí Vận Hành (VNĐ)": totalTco
+      "BOT & Phạt CTy Chịu (VNĐ)": cTollFineCompany,
+      "Tổng Chi Phí Công Ty (VNĐ)": totalCompanyTco,
+      "Thu Hồi / Trừ Lương TX (VNĐ)": cDriverRecovery
     };
   });
 
-  const sheetLogs = (window.fleetLogs || []).filter(l => activeVehIdSet.has(l.vehicleId) && (!targetMonth || String(l.checkDate || '').startsWith(targetMonth))).map(l => ({
-    "Ngày": formatDateDDMMYYYY(l.checkDate),
-    "Biển Số": l.plateNumber || '',
-    "Loại Phiếu": l.logType || '',
-    "Số Đồng Hồ": `${Number(l.meterReading || 0)} ${l.meterUnit || ''}`,
-    "Số Lít": l.fuelLiters || '',
-    "Đơn Giá (đ/L)": l.fuelUnitPrice || '',
-    "Chi Phí (VNĐ)": Number(l.cost || 0),
-    "Chi Tiết / Trạng Thái": l.logType === 'Phạt nguội / Vi phạm GT'
-      ? `${l.fineStatus === 'paid' ? 'Đã nộp' : 'Chưa nộp'} - TX: ${l.responsibleDriverName || ''}`
-      : (l.logType === 'Bàn giao xe' ? `${l.handoverFromDriverName || 'Kho'} -> ${l.handoverToDriverName || ''}` : (l.tollKind || '')),
-    "Ghi Chú": l.notes || '',
-    "Người Lập": l.inspectorName || l.inspectorCode || ''
-  }));
+  const sheetLogs = (window.fleetLogs || []).filter(l => activeVehIdSet.has(l.vehicleId) && (!targetMonth || String(l.checkDate || '').startsWith(targetMonth))).map(l => {
+    const { companyCost, driverCost } = window.getFleetFineCostSplit(l);
+    return {
+      "Ngày": formatDateDDMMYYYY(l.checkDate),
+      "Biển Số": l.plateNumber || '',
+      "Loại Phiếu": l.logType || '',
+      "Số Đồng Hồ": `${Number(l.meterReading || 0)} ${l.meterUnit || ''}`,
+      "ODO Đầu Tháng": l.fuelStartMeter || '',
+      "Quãng Đường": l.fuelDistance || '',
+      "Số Lít": l.fuelLiters || '',
+      "Đơn Giá (đ/L)": l.fuelUnitPrice || '',
+      "Tổng Tiền Phiếu (VNĐ)": Number(l.cost || 0),
+      "CTy Chịu (VNĐ)": companyCost,
+      "TX Chịu / Trừ Lương (VNĐ)": driverCost,
+      "Gara / NCC": l.vendorName || '',
+      "Thanh Toán": l.paymentMethod || '',
+      "Hóa Đơn VAT": l.hasVatInvoice ? 'Có VAT' : '',
+      "Chi Tiết / Trạng Thái": l.logType === 'Phạt nguội / Vi phạm GT'
+        ? `${l.fineStatus === 'paid' ? 'Đã nộp' : 'Chưa nộp'} - TX: ${l.responsibleDriverName || ''}`
+        : (l.logType === 'Bàn giao xe' ? `${l.handoverFromDriverName || 'Kho'} -> ${l.handoverToDriverName || ''}` : (l.tollKind || '')),
+      "Ghi Chú": l.notes || '',
+      "Trạng Thái Duyệt": l.approvalStatus === 'approved' ? 'Đã duyệt & khóa' : (Number(l.cost || 0) > 0 ? 'Chờ duyệt' : ''),
+      "Người Lập": l.inspectorName || l.inspectorCode || ''
+    };
+  });
 
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(sheet1), "HoSoDoiXe");
