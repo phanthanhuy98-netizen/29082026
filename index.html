@@ -19113,11 +19113,75 @@ window.fmtFleetDueText = function(label, days) {
   return `${label} còn ${days} ngày`;
 };
 
+window._fleetIdxVer = 0;
+window._fleetLoadedMonths = new Set();
+window._fleetLoadedFullVehicles = new Set();
+window._fleetIndexCache = null;
+
+window.invalidateFleetIndex = function() {
+  window._fleetIdxVer = (window._fleetIdxVer || 0) + 1;
+};
+
+window.ensureFleetIndexes = function() {
+  const { todayStr } = window.getVnTodayAndMonth();
+  const dList = window.fleetDrivers || [];
+  const lList = window.fleetLogs || [];
+  const sig = `${todayStr}|${dList.length}|${lList.length}|${window._fleetIdxVer || 0}`;
+  if (window._fleetIndexCache && window._fleetIndexCache.sig === sig) {
+    return window._fleetIndexCache;
+  }
+
+  const driverById = new Map();
+  const driverByName = new Map();
+  for (let i = 0; i < dList.length; i++) {
+    const d = dList[i];
+    if (!d || d.isDeleted) continue;
+    driverById.set(d.id, d);
+    const nm = String(d.fullName || '').trim().toLowerCase();
+    if (nm && !driverByName.has(nm)) driverByName.set(nm, d);
+  }
+
+  const logsByVehicle = new Map();
+  const fuelLogsByVehicle = new Map();
+  const latestTechLogByVehicle = new Map();
+  const unpaidFinesByVehicle = new Map();
+
+  for (let i = 0; i < lList.length; i++) {
+    const l = lList[i];
+    if (!l || l.isDeleted || !l.vehicleId) continue;
+    const vid = l.vehicleId;
+
+    let arr = logsByVehicle.get(vid);
+    if (!arr) { arr = []; logsByVehicle.set(vid, arr); }
+    arr.push(l);
+
+    if (!latestTechLogByVehicle.has(vid) && Array.isArray(l.checklist) && l.checklist.length > 0) {
+      latestTechLogByVehicle.set(vid, l);
+    }
+    if (l.logType === 'Đổ xăng / dầu') {
+      let fArr = fuelLogsByVehicle.get(vid);
+      if (!fArr) { fArr = []; fuelLogsByVehicle.set(vid, fArr); }
+      fArr.push(l);
+    } else if (l.logType === 'Phạt nguội / Vi phạm GT' && l.fineStatus !== 'paid') {
+      unpaidFinesByVehicle.set(vid, (unpaidFinesByVehicle.get(vid) || 0) + 1);
+    }
+  }
+
+  fuelLogsByVehicle.forEach(fArr => {
+    fArr.sort((a, b) => String(a.checkDate || '').localeCompare(String(b.checkDate || '')) || Number(a.meterReading || 0) - Number(b.meterReading || 0));
+  });
+
+  window._fleetIndexCache = {
+    sig, driverById, driverByName, logsByVehicle, fuelLogsByVehicle,
+    latestTechLogByVehicle, unpaidFinesByVehicle,
+    fuelStatsCache: new Map(), driverAlertCache: new Map()
+  };
+  return window._fleetIndexCache;
+};
+
 window.getFleetWindowLabel = function() {
-  const days = Number(window._fleetLogsWindowDays || 0);
-  if (days === 60) return '60 ngày';
-  if (days === 180) return '6 tháng';
-  return 'Tất cả';
+  const { monthStr } = window.getVnTodayAndMonth();
+  return `T${Number(monthStr.split('-')[1])}/${monthStr.split('-')[0]}`;
 };
 
 window.getVnDateMinusDays = function(days) {
@@ -19128,24 +19192,25 @@ window.getVnDateMinusDays = function(days) {
 
 window.resolveVehicleDriver = function(v) {
   if (!v) return null;
-  const list = window.fleetDrivers || [];
+  const idx = window.ensureFleetIndexes();
   if (v.driverId) {
-    const byId = list.find(d => d.id === v.driverId && !d.isDeleted);
+    const byId = idx.driverById.get(v.driverId);
     if (byId) return byId;
   }
   const rawName = String(v.driverName || '').trim().toLowerCase();
-  if (rawName) {
-    const byName = list.find(d => !d.isDeleted && String(d.fullName || '').trim().toLowerCase() === rawName);
-    if (byName) return byName;
-  }
-  return null;
+  return rawName ? (idx.driverByName.get(rawName) || null) : null;
 };
 
-// Đánh giá cảnh báo Hồ Sơ Tài Xế & GPLX
+// Đánh giá cảnh báo Hồ Sơ Tài Xế & GPLX (O(1) có cache)
 window.evaluateDriverAlerts = function(drv) {
   if (!drv || drv.status === 'inactive') {
     return { worstLevel: 'ok', alerts: [], licenseDays: null, certDays: null, healthDays: null };
   }
+  const idx = window.ensureFleetIndexes();
+  const cKey = `${drv.id}|${drv.updatedAt || ''}|${drv.status || ''}`;
+  const cached = idx.driverAlertCache.get(cKey);
+  if (cached) return cached;
+
   const alerts = [];
   const licenseDays = window.parseFleetDaysLeft(drv.licenseExpiry);
   if (licenseDays !== null) {
@@ -19166,10 +19231,13 @@ window.evaluateDriverAlerts = function(drv) {
   let worstLevel = 'ok';
   if (alerts.some(a => a.level === 'danger')) worstLevel = 'danger';
   else if (alerts.some(a => a.level === 'warning')) worstLevel = 'warning';
-  return { worstLevel, alerts, licenseDays, certDays, healthDays };
+
+  const result = { worstLevel, alerts, licenseDays, certDays, healthDays };
+  idx.driverAlertCache.set(cKey, result);
+  return result;
 };
 
-// Tính toán cảnh báo toàn diện cho Xe (3 loại xe + Chu kỳ nhắc nhập KM/Giờ 15/30 ngày + Định mức dầu + Phạt nguội)
+// Tính toán cảnh báo toàn diện cho Xe (O(1) nhờ Index Map)
 window.evaluateVehicleAlerts = function(v) {
   const meta = window.getFleetVehicleTypeMeta(v?.type);
   const unit = v?.meterUnit || meta.meterUnit;
@@ -19186,11 +19254,13 @@ window.evaluateVehicleAlerts = function(v) {
     };
   }
 
+  const idx = window.ensureFleetIndexes();
   const alerts = [];
+
   // 1. Lỗi kỹ thuật từ phiếu gần nhất
   let issueSource = v.lastCheckIssues;
-  if (!issueSource && Array.isArray(window.fleetLogs) && window.fleetLogs.length > 0) {
-    const latest = window.fleetLogs.find(l => l.vehicleId === v.id && !l.isDeleted && Array.isArray(l.checklist) && l.checklist.length > 0);
+  if (!issueSource) {
+    const latest = idx.latestTechLogByVehicle.get(v.id);
     if (latest) {
       issueSource = {
         failItems: latest.checklist.filter(c => c.result === 'fail').map(c => c.label),
@@ -19209,7 +19279,7 @@ window.evaluateVehicleAlerts = function(v) {
     if (watches.length > 0) alerts.push({ level: 'warning', kind: 'tech', text: `Cần theo dõi (${watches.length}): ${watches.join(', ')}` });
   }
 
-  // 2. Đăng kiểm / Kiểm định & Bảo hiểm & Phí ĐB (áp dụng cho cả Xe Tải & Ô tô con)
+  // 2. Đăng kiểm / Kiểm định & Bảo hiểm & Phí ĐB
   const inspDays = window.parseFleetDaysLeft(v.inspectionExpiry);
   const inspLabel = v.type === 'forklift' ? 'Kiểm định AT' : 'Đăng kiểm';
   if (inspDays !== null) {
@@ -19245,7 +19315,7 @@ window.evaluateVehicleAlerts = function(v) {
   // 4. Chu kỳ bảo dưỡng lớn theo KM / Giờ máy
   const curM = Number(v.currentMeter || 0);
   const lastM = Number(v.lastMaintMeter || 0);
-  const intM = Number(v.maintIntervalMeter || 0); 
+  const intM = Number(v.maintIntervalMeter || 0);
   let nextMeter = 0, remainMeter = null, usedSinceLast = 0, maintPct = 0;
   const lastMaintDate = v.lastMaintDate || v.lastCheckDate || '';
   const maintSource = v.maintSource || '';
@@ -19259,7 +19329,7 @@ window.evaluateVehicleAlerts = function(v) {
     else if (remainMeter <= meta.warnRemainMeter) alerts.push({ level: 'warning', kind: 'maint', text: `Còn ${remainMeter.toLocaleString('en-US')} ${unit} tới BD lớn` });
   }
 
-// 5. Chu kỳ NHẮC NHẬP KM / GIỜ MÁY (chỉ báo chuông khi xe đã khởi tạo KM; xe chưa có KM gom riêng không spam chuông)
+  // 5. Chu kỳ NHẮC NHẬP KM / GIỜ MÁY
   const meterDatesPool = [v.lastMeterUpdatedDate, v.lastFuelDate, v.lastCheckDate, v.lastMaintDate]
     .filter(d => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d))
     .sort();
@@ -19282,14 +19352,13 @@ window.evaluateVehicleAlerts = function(v) {
     }
   }
 
-  // 6. Cảnh báo Phạt nguội chưa nộp (cản trở Đăng kiểm)
-  const unpaidFineLogs = (window.fleetLogs || []).filter(l => l && !l.isDeleted && l.vehicleId === v.id && l.logType === 'Phạt nguội / Vi phạm GT' && l.fineStatus !== 'paid');
-  const unpaidFinesCount = Math.max(unpaidFineLogs.length, Number(v.unpaidFinesCount || 0));
+  // 6. Cảnh báo Phạt nguội chưa nộp (O(1))
+  const unpaidFinesCount = Math.max(idx.unpaidFinesByVehicle.get(v.id) || 0, Number(v.unpaidFinesCount || 0));
   if (unpaidFinesCount > 0) {
     alerts.push({ level: 'danger', kind: 'fine', text: `Còn ${unpaidFinesCount} phạt nguội chưa nộp (cản trở Đăng kiểm)` });
   }
 
-  // 7. Cảnh báo tiêu hao nhiên liệu bất thường trong tháng hiện tại
+  // 7. Cảnh báo tiêu hao nhiên liệu bất thường trong tháng hiện tại (O(1) cache)
   let fuelStats = null;
   if (typeof window.computeVehicleFuelStats === 'function' && Number(v.fuelNorm || 0) > 0) {
     const { monthStr } = window.getVnTodayAndMonth();
@@ -19397,8 +19466,9 @@ window.buildFleetNotificationsList = function() {
 };
 
 // Tự động đồng bộ Header, số đếm Sub-tab, Chuông & Banner mỗi khi lưu/xóa dữ liệu
-window.syncFleetHeaderChrome = function() {
-  const notifs = window.buildFleetNotificationsList();
+// Tự động đồng bộ Header, số đếm Sub-tab, Chuông & Banner (không tính lặp 2 lần)
+window.syncFleetHeaderChrome = function(precomputedNotifs = null) {
+  const notifs = Array.isArray(precomputedNotifs) ? precomputedNotifs : window.buildFleetNotificationsList();
   const dangerCount = notifs.filter(n => n.level === 'danger').length;
   const warnCount = notifs.filter(n => n.level === 'warning').length;
   const vehLen = (window.fleetVehicles || []).length;
@@ -19448,12 +19518,13 @@ window.syncFleetHeaderChrome = function() {
 };
 
 window.recalculateFleetAlertBadge = function() {
+  window.invalidateFleetIndex();
   const notifs = window.buildFleetNotificationsList();
   const hasDanger = notifs.some(n => n.level === 'danger');
   window._fleetAlertTotalCount = notifs.length;
   window._fleetAlertHasDanger = hasDanger;
   if (typeof renderTabBarOrder === 'function') renderTabBarOrder();
-  window.syncFleetHeaderChrome();
+  window.syncFleetHeaderChrome(notifs);
 };
 
 window.applyFleetDefaultCycles = function(cycleMap) {
@@ -19466,11 +19537,45 @@ window.applyFleetDefaultCycles = function(cycleMap) {
   });
 };
 
-// Nạp nhanh cấu hình chu kỳ mặc định từ bộ nhớ máy ngay khi khởi động
 try {
   const cachedFleetCfg = JSON.parse(localStorage.getItem('dms_fleet_config') || 'null');
   if (cachedFleetCfg?.meterCycles) window.applyFleetDefaultCycles(cachedFleetCfg.meterCycles);
 } catch (e) {}
+
+window.mergeFleetLogsIntoMemory = function(newLogs) {
+  const map = new Map();
+  (window.fleetLogs || []).forEach(l => {
+    if (l && l.id && !l.isDeleted) map.set(l.id, l);
+  });
+  (newLogs || []).forEach(l => {
+    if (!l || !l.id) return;
+    if (l.isDeleted) map.delete(l.id);
+    else map.set(l.id, l);
+  });
+  window.fleetLogs = Array.from(map.values())
+    .sort((a, b) => String(b.checkDate || '').localeCompare(String(a.checkDate || '')) || String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  window.invalidateFleetIndex();
+};
+
+// Tải đúng 1 tháng cụ thể (chỉ đọc 1 lần, lưu vào RAM, không bao giờ bị hụt ở limit 1000)
+window.ensureFleetMonthLoaded = async function(ym) {
+  if (!ym || !/^\d{4}-\d{2}$/.test(ym)) return;
+  if (!window._fleetLoadedMonths) window._fleetLoadedMonths = new Set();
+  if (window._fleetLoadedMonths.has(ym)) return;
+  const snap = await getDocs(query(collection(db, "fleetLogs"), where("checkDate", ">=", `${ym}-01`), where("checkDate", "<=", `${ym}-31`)));
+  window.mergeFleetLogsIntoMemory(snap.docs.map(d => ({ id: d.id, ...d.data() })));
+  window._fleetLoadedMonths.add(ym);
+};
+
+// Tải toàn bộ lịch sử của riêng 1 chiếc xe (siêu tiết kiệm Read)
+window.ensureFleetVehicleLogsLoaded = async function(vehicleId) {
+  if (!vehicleId) return;
+  if (!window._fleetLoadedFullVehicles) window._fleetLoadedFullVehicles = new Set();
+  if (window._fleetLoadedFullVehicles.has(vehicleId)) return;
+  const snap = await getDocs(query(collection(db, "fleetLogs"), where("vehicleId", "==", vehicleId)));
+  window.mergeFleetLogsIntoMemory(snap.docs.map(d => ({ id: d.id, ...d.data() })));
+  window._fleetLoadedFullVehicles.add(vehicleId);
+};
 
 window.loadFleetData = async function(forceServer = false, includeLogs = false) {
   try {
@@ -19479,16 +19584,14 @@ window.loadFleetData = async function(forceServer = false, includeLogs = false) 
     const needLogs = includeLogs && (forceServer || !window._fleetLogsLoaded);
     if (!needVehicles && !needDrivers && !needLogs) return;
 
-    const logDays = (window._fleetLogsWindowDays === undefined || window._fleetLogsWindowDays === null)
-      ? 60
-      : Number(window._fleetLogsWindowDays);
+    const { monthStr: curMonth } = window.getVnTodayAndMonth();
+    const prevMonth = typeof window.getFleetMonthOffset === 'function' ? window.getFleetMonthOffset(curMonth, -1) : curMonth;
+    const initFromDate = `${prevMonth}-01`;
 
     const tasks = [
       needVehicles ? getDocs(collection(db, "fleetVehicles")) : Promise.resolve(null),
       needDrivers ? getDocs(collection(db, "fleetDrivers")) : Promise.resolve(null),
-      needLogs ? getDocs(logDays > 0
-        ? query(collection(db, "fleetLogs"), where("checkDate", ">=", window.getVnDateMinusDays(logDays)))
-        : query(collection(db, "fleetLogs"), orderBy("checkDate", "desc"), limit(1000))) : Promise.resolve(null),
+      needLogs ? getDocs(query(collection(db, "fleetLogs"), where("checkDate", ">=", initFromDate))) : Promise.resolve(null),
       needVehicles ? getDoc(doc(db, "systemMeta", "fleetConfig")).catch(() => null) : Promise.resolve(null)
     ];
     const [vSnap, dSnap, lSnap, cfgSnap] = await Promise.all(tasks);
@@ -19513,7 +19616,14 @@ window.loadFleetData = async function(forceServer = false, includeLogs = false) 
     if (lSnap) {
       window.fleetLogs = lSnap.docs.map(d => ({ id: d.id, ...d.data() })).filter(l => !l.isDeleted)
         .sort((a, b) => String(b.checkDate || '').localeCompare(String(a.checkDate || '')) || String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+      window._fleetLoadedMonths = new Set([prevMonth, curMonth]);
+      window._fleetLoadedFullVehicles = new Set();
       window._fleetLogsLoaded = true;
+
+      // Nếu người dùng bấm Làm mới khi đang xem 1 tháng cũ hơn ở tab Nhật Ký -> tải kèm tháng đó ngay
+      if (window._fleetSubTab === 'logs' && window._globalLogsMonth && window._globalLogsMonth < prevMonth) {
+        await window.ensureFleetMonthLoaded(window._globalLogsMonth);
+      }
     }
 
     window._fleetLoaded = window._fleetVehiclesLoaded && window._fleetDriversLoaded && window._fleetLogsLoaded;
@@ -20113,6 +20223,7 @@ window.saveBulkMeters = async function() {
       chunk.forEach(({ v, oldMeter, finalMeter, meterChanged, isInitialBaseline, unit }) => {
         const patch = {
           currentMeter: finalMeter,
+          lastManualMeter: finalMeter,
           lastMeterUpdatedDate: todayStr,
           lastMeterUpdatedByCode: actor.code,
           lastMeterUpdatedByName: actor.name,
@@ -20441,10 +20552,6 @@ window.renderFleetVehiclesSubTab = function() {
         <div class="fleet-chip-sep"></div>
         <button type="button" class="fleet-chip" data-fview="list" data-kind="view" onclick="setFleetViewMode('list')">☰ Danh sách</button>
         <button type="button" class="fleet-chip" data-fview="cards" data-kind="view" onclick="setFleetViewMode('cards')">⊞ Thẻ</button>
-        <div class="fleet-chip-sep"></div>
-        <button type="button" class="fleet-chip ${curWin===60?'active':''}" data-kind="log" onclick="changeFleetLogsWindow(60)">60 ngày</button>
-        <button type="button" class="fleet-chip ${curWin===180?'active':''}" data-kind="log" onclick="changeFleetLogsWindow(180)">6 tháng</button>
-        <button type="button" class="fleet-chip ${curWin===0?'active':''}" data-kind="log" onclick="changeFleetLogsWindow(0)">Tất cả log</button>
       </div>
     </div>
 
@@ -20462,7 +20569,8 @@ window.updateFleetVehiclesListOnly = function() {
   }
 
   const isHighLevel = window.isFleetHighLevel();
-  const winLabel = window.getFleetWindowLabel();
+  const { monthStr: curMonth } = window.getVnTodayAndMonth();
+  const winLabel = `T${Number(curMonth.split('-')[1])}`;
   const viewMode = window._fleetViewMode || 'cards';
   const st = window._fleetFilterStatus || 'all';
   const fType = window._fleetFilterType || 'all';
@@ -20473,24 +20581,23 @@ window.updateFleetVehiclesListOnly = function() {
     chipRow.querySelectorAll('[data-fview]').forEach(b => b.classList.toggle('active', b.getAttribute('data-fview') === viewMode));
   }
 
-  const activeVehIdSet = new Set((window.fleetVehicles || []).map(v => v.id));
-  const logsByVehMap = new Map();
+  const idx = window.ensureFleetIndexes();
   let fleetPeriodTotalCost = 0, fleetPeriodLogsCount = 0;
-
-  (window.fleetLogs || []).forEach(l => {
-    if (!l || l.isDeleted || !activeVehIdSet.has(l.vehicleId)) return;
-    if (!logsByVehMap.has(l.vehicleId)) logsByVehMap.set(l.vehicleId, []);
-    logsByVehMap.get(l.vehicleId).push(l);
-    const { companyCost } = window.getFleetFineCostSplit(l);
-    fleetPeriodTotalCost += companyCost;
-    fleetPeriodLogsCount++;
-  });
-
   let cntAll = 0, cntDanger = 0, cntWarn = 0, cntOk = 0;
+
   const evaluatedList = (window.fleetVehicles || []).map(v => {
     const ev = window.evaluateVehicleAlerts(v);
-    const vLogs = logsByVehMap.get(v.id) || [];
-    const totalCost = vLogs.reduce((s, l) => s + window.getFleetFineCostSplit(l).companyCost, 0);
+    const vLogs = idx.logsByVehicle.get(v.id) || [];
+    const monthLogs = vLogs.filter(l => String(l.checkDate || '').startsWith(curMonth));
+    const hasMonthlyFuel = monthLogs.some(l => l.logType === 'Đổ xăng / dầu' && l.fuelMode === 'monthly');
+    let totalCost = 0;
+    monthLogs.forEach(l => {
+      if (hasMonthlyFuel && l.logType === 'Đổ xăng / dầu' && l.fuelMode !== 'monthly') return;
+      totalCost += window.getFleetFineCostSplit(l).companyCost;
+      fleetPeriodLogsCount++;
+    });
+    fleetPeriodTotalCost += totalCost;
+
     cntAll++;
     if (v.status !== 'inactive') {
       if (ev.worstLevel === 'danger') cntDanger++;
@@ -21272,24 +21379,48 @@ window.stepFleetLogsMonth = async function(delta) {
   window._globalLogsMonthMode = 'month';
   window._globalLogsDisplayLimit = 30;
 
-  const loadedFrom = Number(window._fleetLogsWindowDays || 0) > 0
-    ? window.getVnDateMinusDays(Number(window._fleetLogsWindowDays))
-    : '2000-01-01';
-  if (`${nextMonth}-01` < loadedFrom) {
-    window._fleetLogsWindowDays = 0;
-    window._fleetLogsLoaded = false;
-    await window.loadFleetData(false, true);
+  const lblEl = document.getElementById('fleetLogsMonthLabel');
+  if (lblEl && !window._fleetLoadedMonths?.has(nextMonth)) {
+    lblEl.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Đang tải T${String(m).padStart(2, '0')}/${y}...`;
   }
+  await window.ensureFleetMonthLoaded(nextMonth);
   window.updateFleetLogsListOnly();
 };
 
 window.toggleFleetLogsMonthMode = async function(mode) {
   window._globalLogsMonthMode = mode;
   window._globalLogsDisplayLimit = 30;
-  if (mode === 'all' && Number(window._fleetLogsWindowDays || 0) > 0) {
-    window._fleetLogsWindowDays = 0;
-    window._fleetLogsLoaded = false;
-    await window.loadFleetData(false, true);
+  const host = document.getElementById('fleetLogsListHost');
+  if (mode === 'all') {
+    const vehFilter = window._globalLogsVehicleFilter || 'all';
+    if (vehFilter !== 'all') {
+      if (host && !window._fleetLoadedFullVehicles?.has(vehFilter)) {
+        host.innerHTML = `<div style="text-align:center; padding:32px; color:var(--text-muted); font-weight:800;"><i class="fa-solid fa-spinner fa-spin"></i> Đang tải toàn bộ lịch sử xe này...</div>`;
+      }
+      await window.ensureFleetVehicleLogsLoaded(vehFilter);
+    } else {
+      const { monthStr: curM } = window.getVnTodayAndMonth();
+      const mList = [curM, window.getFleetMonthOffset(curM, -1), window.getFleetMonthOffset(curM, -2)];
+      if (host && mList.some(ym => !window._fleetLoadedMonths?.has(ym))) {
+        host.innerHTML = `<div style="text-align:center; padding:32px; color:var(--text-muted); font-weight:800;"><i class="fa-solid fa-spinner fa-spin"></i> Đang tải dữ liệu 3 tháng gần nhất...</div>`;
+      }
+      await Promise.all(mList.map(ym => window.ensureFleetMonthLoaded(ym)));
+    }
+  } else if (window._globalLogsMonth) {
+    await window.ensureFleetMonthLoaded(window._globalLogsMonth);
+  }
+  window.updateFleetLogsListOnly();
+};
+
+window.onFleetLogsVehicleSelectChange = async function(val) {
+  window._globalLogsVehicleFilter = val || 'all';
+  window._globalLogsDisplayLimit = 30;
+  if (window._globalLogsMonthMode === 'all' && val && val !== 'all') {
+    const host = document.getElementById('fleetLogsListHost');
+    if (host && !window._fleetLoadedFullVehicles?.has(val)) {
+      host.innerHTML = `<div style="text-align:center; padding:32px; color:var(--text-muted); font-weight:800;"><i class="fa-solid fa-spinner fa-spin"></i> Đang tải toàn bộ lịch sử xe này...</div>`;
+    }
+    await window.ensureFleetVehicleLogsLoaded(val);
   }
   window.updateFleetLogsListOnly();
 };
@@ -21352,7 +21483,7 @@ window.renderFleetLogsSubTab = function() {
         <button type="button" id="fleetLogsSearchClearBtn" onclick="clearFleetLogsSearch()" style="position:absolute; right:8px; background:none; border:none; font-size:14px; color:var(--text-muted); cursor:pointer; display:${window._globalLogsSearchKey ? 'inline-flex' : 'none'}; align-items:center; justify-content:center; padding:4px;" title="Xóa tìm kiếm">✖</button>
       </div>
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
-        <select id="fleetLogsVehSelect" onchange="window._globalLogsVehicleFilter=this.value; window._globalLogsDisplayLimit=30; updateFleetLogsListOnly();" style="margin:0; padding:8px; font-size:12.5px; font-weight:800; border-radius:8px;">
+        <select id="fleetLogsVehSelect" onchange="onFleetLogsVehicleSelectChange(this.value)" style="margin:0; padding:8px; font-size:12.5px; font-weight:800; border-radius:8px;">
           <option value="all">-- Tất cả xe (${window.fleetVehicles.length}) --</option>
           ${(window.fleetVehicles || []).map(v => `<option value="${window.escHtml(v.id)}" ${vehFilter===v.id?'selected':''}>${window.escHtml(v.plateNumber)} - ${window.escHtml(v.name || '')}</option>`).join('')}
         </select>
@@ -21394,11 +21525,19 @@ window.updateFleetLogsListOnly = function() {
   const activeVehIds = new Set((window.fleetVehicles || []).map(v => v.id));
 
   const mParts = targetMonth.split('-');
-  const monthLabelTxt = mode === 'month' ? `Tháng ${Number(mParts[1])}/${mParts[0]}` : 'Tất cả thời gian';
+  const { monthStr: vnCurMonth } = window.getVnTodayAndMonth();
+  const threeMonthsStart = `${window.getFleetMonthOffset(vnCurMonth, -2)}-01`;
+  const monthLabelTxt = mode === 'month'
+    ? `Tháng ${Number(mParts[1])}/${mParts[0]}`
+    : (vehFilter !== 'all' ? 'Toàn bộ lịch sử xe này' : '3 tháng gần nhất');
   const lblEl = document.getElementById('fleetLogsMonthLabel');
-  if (lblEl) lblEl.innerText = mode === 'month' ? `📅 Tháng ${mParts[1]}/${mParts[0]}` : '📅 Đang xem tất cả';
+  if (lblEl) lblEl.innerText = mode === 'month' ? `📅 Tháng ${mParts[1]}/${mParts[0]}` : (vehFilter !== 'all' ? '📅 Toàn bộ xe này' : '📅 3 tháng gần nhất');
   document.getElementById('btnLogsModeMonth')?.classList.toggle('active', mode === 'month');
-  document.getElementById('btnLogsModeAll')?.classList.toggle('active', mode === 'all');
+  const btnAll = document.getElementById('btnLogsModeAll');
+  if (btnAll) {
+    btnAll.classList.toggle('active', mode === 'all');
+    btnAll.innerText = vehFilter !== 'all' ? 'Toàn bộ xe này' : '3 tháng';
+  }
 
   const chipRow = document.getElementById('fleetLogsChipRow');
   if (chipRow) {
@@ -21412,6 +21551,7 @@ window.updateFleetLogsListOnly = function() {
   const filtered = (window.fleetLogs || []).filter(l => {
     if (!l || l.isDeleted || !activeVehIds.has(l.vehicleId)) return false;
     if (mode === 'month' && !String(l.checkDate || '').startsWith(targetMonth)) return false;
+    if (mode === 'all' && vehFilter === 'all' && String(l.checkDate || '') < threeMonthsStart) return false;
     if (vehFilter !== 'all' && l.vehicleId !== vehFilter) return false;
     if (typeFilter !== 'all' && l.logType !== typeFilter) return false;
     if (issueOnly) {
@@ -22511,18 +22651,22 @@ window.saveFleetCheckLog = async function(e, vehicleId, editLogId = '') {
 };
 
 window.loadAllLogsAndReopenHistory = async function(vehicleId) {
-  window._fleetLogsWindowDays = 0;
-  window._fleetLogsLoaded = false;
-  await window.loadFleetData(false, true);
-  window.renderFleetActiveSubTab();
+  const mc = document.getElementById('dynamicModalContainer');
+  if (mc) {
+    const bodyBtn = mc.querySelector('button[onclick*="loadAllLogsAndReopenHistory"]');
+    if (bodyBtn) { bodyBtn.disabled = true; bodyBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Đang tải...'; }
+  }
+  await window.ensureFleetVehicleLogsLoaded(vehicleId);
   window.openVehicleHistoryModal(vehicleId);
 };
 
 window.openVehicleHistoryModal = function(vehicleId) {
   const v = window.fleetVehicles.find(x => x.id === vehicleId);
   if (!v) return;
-  const isHighLevel = window.isFleetHighLevel(), winLabel = window.getFleetWindowLabel();
-  const allLogs = window.fleetLogs.filter(l => l.vehicleId === vehicleId && !l.isDeleted);
+  const isHighLevel = window.isFleetHighLevel();
+  const isFullVeh = Boolean(window._fleetLoadedFullVehicles && window._fleetLoadedFullVehicles.has(vehicleId));
+  const winLabel = isFullVeh ? 'Toàn bộ' : 'Gần đây';
+  const allLogs = window.ensureFleetIndexes().logsByVehicle.get(vehicleId) || [];
   const totalCompanyCost = allLogs.reduce((s, l) => s + window.getFleetFineCostSplit(l).companyCost, 0);
   const filterMode = window._fleetHistoryFilter || 'all';
   const safeVehId = window.escJsStr(v.id), safePlate = window.escJsStr(v.plateNumber || '');
@@ -22537,7 +22681,7 @@ window.openVehicleHistoryModal = function(vehicleId) {
   const mc = document.getElementById('dynamicModalContainer');
   if (!mc) return;
 
-  const hasHiddenOldLogs = Number(window._fleetLogsWindowDays || 0) > 0 && allLogs.length === 0 && Boolean(v.lastCheckDate);
+  const hasHiddenOldLogs = !isFullVeh && allLogs.length === 0 && Boolean(v.lastCheckDate);
   const emptyHtml = hasHiddenOldLogs
     ? `<div style="text-align:center; padding:32px 16px; color:var(--text-muted); font-weight:700; line-height:1.6;">
          Không có phiếu nào trong <b>${winLabel}</b> gần đây.<br>
@@ -22548,7 +22692,7 @@ window.openVehicleHistoryModal = function(vehicleId) {
        </div>`
     : `<div style="text-align:center; padding:36px; color:var(--text-muted); font-weight:700;">
          Không có phiếu nào trong mục lọc này (${winLabel}).
-         ${Number(window._fleetLogsWindowDays || 0) > 0 ? `<div style="margin-top:10px;"><button type="button" class="sales-ghost-btn" onclick="loadAllLogsAndReopenHistory('${safeVehId}')" style="color:var(--primary); font-weight:800;">Tải toàn bộ lịch sử cũ hơn</button></div>` : ''}
+         ${!isFullVeh ? `<div style="margin-top:10px;"><button type="button" class="sales-ghost-btn" onclick="loadAllLogsAndReopenHistory('${safeVehId}')" style="color:var(--primary); font-weight:800;">Tải toàn bộ lịch sử cũ hơn</button></div>` : ''}
        </div>`;
 
   mc.innerHTML = `
@@ -22762,11 +22906,17 @@ window.computeVehicleFuelStats = function(v, monthFilter = '') {
   };
   if (!v) return res;
 
-  const allFuelLogs = (window.fleetLogs || [])
-    .filter(l => l && !l.isDeleted && l.vehicleId === v.id && l.logType === 'Đổ xăng / dầu')
-    .sort((a, b) => String(a.checkDate || '').localeCompare(String(b.checkDate || '')) || Number(a.meterReading || 0) - Number(b.meterReading || 0));
+  const idx = window.ensureFleetIndexes();
+  const cKey = `${v.id}|${monthFilter || ''}|${norm}`;
+  const cached = idx.fuelStatsCache.get(cKey);
+  if (cached) return cached;
 
-  // Phân nhóm theo tháng YYYY-MM để chống cộng trùng nếu dữ liệu cũ lỡ có cả monthly và daily
+  const allFuelLogs = idx.fuelLogsByVehicle.get(v.id) || [];
+  if (allFuelLogs.length === 0) {
+    idx.fuelStatsCache.set(cKey, res);
+    return res;
+  }
+
   const byMonth = new Map();
   allFuelLogs.forEach(l => {
     const ym = String(l.checkDate || '').slice(0, 7);
@@ -22782,7 +22932,6 @@ window.computeVehicleFuelStats = function(v, monthFilter = '') {
     if (monthFilter && ym !== monthFilter) return;
     if (g.monthlies.length > 0) {
       if (g.dailies.length > 0 || g.monthlies.length > 1) res.hasModeConflict = true;
-      // Ưu tiên phiếu monthly mới nhất của tháng để không bao giờ nhân đôi chi phí
       const newestMonthly = [...g.monthlies].sort((a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')))[0];
       effectiveLogs.push(newestMonthly);
     } else {
@@ -22806,7 +22955,6 @@ window.computeVehicleFuelStats = function(v, monthFilter = '') {
     }
   });
 
-  // Full-to-Full chỉ áp dụng cho các tháng dùng chế độ daily
   const dailyMonthsBlocked = new Set();
   byMonth.forEach((g, ym) => { if (g.monthlies.length > 0) dailyMonthsBlocked.add(ym); });
   const dailyAll = allFuelLogs.filter(l => l.fuelMode !== 'monthly' && !dailyMonthsBlocked.has(String(l.checkDate || '').slice(0, 7)) && Number(l.meterReading || 0) > 0);
@@ -22844,6 +22992,7 @@ window.computeVehicleFuelStats = function(v, monthFilter = '') {
       res.status = 'ok';
     }
   }
+  idx.fuelStatsCache.set(cKey, res);
   return res;
 };
 
@@ -23055,14 +23204,12 @@ window.applyLinkedStartOdo = function() {
 window.onFleetFuelDateChange = async function() {
   const dt = document.getElementById('ffDate')?.value || '';
   const ym = dt.slice(0, 7);
-  // Nếu chọn tháng cũ hơn cửa sổ log đang tải -> tự tải đủ log để kiểm tra trùng & liên thông chính xác 100%
-  if (ym && Number(window._fleetLogsWindowDays || 0) > 0) {
-    const loadedFrom = window.getVnDateMinusDays(Number(window._fleetLogsWindowDays));
-    if (`${ym}-01` < loadedFrom) {
-      window._fleetLogsWindowDays = 0;
-      window._fleetLogsLoaded = false;
-      await window.loadFleetData(false, true);
-    }
+  if (ym && /^\d{4}-\d{2}$/.test(ym)) {
+    const prevYm = window.getFleetMonthOffset(ym, -1);
+    await Promise.all([
+      window.ensureFleetMonthLoaded(ym),
+      prevYm ? window.ensureFleetMonthLoaded(prevYm) : Promise.resolve()
+    ]);
   }
   if ((document.getElementById('ffMode')?.value || 'daily') === 'monthly' && !window._fuelStartManualEdited) {
     window.applyLinkedStartOdo();
@@ -24848,15 +24995,24 @@ window.restoreFleetTrashItem = async function(kind, itemId) {
         vehPatch.lastFuelMeter = Number(newestFuel?.meterReading || 0);
       }
       if (Number(deletedLog.meterReading || 0) > 0) {
-        if (Number(deletedLog.meterReading) >= Number(v.currentMeter || 0)) {
-          vehPatch.currentMeter = remaining.reduce((m, l) => Math.max(m, Number(l.meterReading || 0)), Number(v.lastMaintMeter || 0));
+        const curM = Number(v.currentMeter || 0);
+        const delM = Number(deletedLog.meterReading || 0);
+        const hasNewerMeter = Boolean(v.lastMeterUpdatedDate && deletedLog.checkDate && v.lastMeterUpdatedDate > deletedLog.checkDate);
+        if (!hasNewerMeter && delM >= curM) {
+          const baseFloor = Math.max(Number(v.lastMaintMeter || 0), Number(v.lastManualMeter || 0));
+          vehPatch.currentMeter = remaining.reduce((m, l) => Math.max(m, Number(l.meterReading || 0)), baseFloor);
         }
         if (deletedLog.checkDate && deletedLog.checkDate === v.lastMeterUpdatedDate) {
           vehPatch.lastMeterUpdatedDate = newestMeterLog?.checkDate || v.lastMaintDate || '';
         }
       }
       if (deletedLog.logType === 'Phạt nguội / Vi phạm GT') {
-        vehPatch.unpaidFinesCount = remaining.filter(l => l.logType === 'Phạt nguội / Vi phạm GT' && l.fineStatus !== 'paid').length;
+        const loadedUnpaid = remaining.filter(l => l.logType === 'Phạt nguội / Vi phạm GT' && l.fineStatus !== 'paid').length;
+        const wasUnpaid = deletedLog.fineStatus !== 'paid';
+        const isVehFull = Boolean(window._fleetLoadedFullVehicles && window._fleetLoadedFullVehicles.has(targetVehId));
+        vehPatch.unpaidFinesCount = isVehFull
+          ? loadedUnpaid
+          : Math.max(loadedUnpaid, Math.max(0, Number(v.unpaidFinesCount || 0) - (wasUnpaid ? 1 : 0)));
       }
     }
 
