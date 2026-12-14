@@ -20286,7 +20286,34 @@ window.getFleetFineCostSplit = function(log) {
   return { companyCost: 0, driverCost: c };
 };
 
-// Chọn nhanh 1 xe để mở Phiếu Bảo Dưỡng / Sửa Chữa ngay từ tab Nhật Ký
+// Chọn nhanh 1 xe để mở Phiếu Bảo Dưỡng / Sửa Chữa ngay từ tab Nhật Ký (Tìm kiếm thông minh + Lọc loại xe)
+window._qpickState = { typeFilter: 'all', query: '' };
+
+window.filterQuickFleetCheckPicker = function(queryVal, typeVal) {
+  if (queryVal !== undefined) window._qpickState.query = queryVal;
+  if (typeVal !== undefined) window._qpickState.typeFilter = typeVal;
+
+  const q = String(window._qpickState.query || '').trim();
+  const fType = window._qpickState.typeFilter || 'all';
+
+  document.querySelectorAll('#qpickChipRow [data-qptype]').forEach(b => {
+    b.classList.toggle('active', b.getAttribute('data-qptype') === fType);
+  });
+
+  let visible = 0;
+  document.querySelectorAll('.qpick-veh-row').forEach(r => {
+    const rType = r.dataset.type || 'truck';
+    const matchType = fType === 'all' || rType === fType;
+    const matchQ = !q || window.matchFleetSmartSearch(q, r.dataset.plate || '', r.dataset.s || '').matched;
+    const show = matchType && matchQ;
+    r.style.display = show ? 'flex' : 'none';
+    if (show) visible++;
+  });
+
+  const emptyEl = document.getElementById('qpickEmptyMsg');
+  if (emptyEl) emptyEl.style.display = visible === 0 ? 'block' : 'none';
+};
+
 window.openQuickFleetCheckPicker = function(defaultLogType = 'Bảo dưỡng định kỳ') {
   const activeVehs = (window.fleetVehicles || []).filter(v => !v.isDeleted && v.status !== 'inactive');
   if (activeVehs.length === 0) return alert("Chưa có phương tiện nào đang hoạt động.");
@@ -20294,23 +20321,38 @@ window.openQuickFleetCheckPicker = function(defaultLogType = 'Bảo dưỡng đ�
   if (preVeh && preVeh !== 'all' && activeVehs.some(v => v.id === preVeh)) {
     return openFleetCheckModal(preVeh, null, defaultLogType);
   }
+
+  window._qpickState = { typeFilter: 'all', query: '' };
+  const cntT = activeVehs.filter(v => window.getFleetVehicleTypeMeta(v.type).key === 'truck').length;
+  const cntC = activeVehs.filter(v => window.getFleetVehicleTypeMeta(v.type).key === 'car').length;
+  const cntF = activeVehs.filter(v => window.getFleetVehicleTypeMeta(v.type).key === 'forklift').length;
+
   const mc = document.getElementById('dynamicModalContainer');
   if (!mc) return;
   const safeType = window.escJsStr(defaultLogType);
   mc.innerHTML = `
     <div class="modal" style="display:flex; z-index:999999;" onclick="if(event.target===this) closeDynamicModal()">
-      <div class="modal-content" style="max-width:460px; max-height:85vh; display:flex; flex-direction:column; padding:16px; border-radius:16px;">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; border-bottom:1px solid var(--card-border); padding-bottom:8px;">
-          <h3 style="font-size:15px; font-weight:900; color:var(--primary); margin:0;"><i class="fa-solid fa-wrench"></i> Chọn Xe Lập Phiếu Bảo Trì / Sửa Chữa</h3>
+      <div class="modal-content" style="max-width:480px; max-height:85vh; display:flex; flex-direction:column; padding:16px; border-radius:16px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; border-bottom:1px solid var(--card-border); padding-bottom:8px; flex-shrink:0;">
+          <h3 style="font-size:15px; font-weight:900; color:var(--primary); margin:0;"><i class="fa-solid fa-wrench"></i> Chọn Xe Lập Phiếu Bảo Trì / Sửa Chữa (${activeVehs.length})</h3>
           <button type="button" class="sales-ghost-btn" onclick="closeDynamicModal()" style="padding:4px 8px;">✖</button>
         </div>
-        <input type="text" placeholder="🔍 Tìm biển số, tên xe, tài xế..." oninput="const q=removeAccents(this.value.trim().toLowerCase()); document.querySelectorAll('.qpick-veh-row').forEach(r=>{r.style.display=!q||r.dataset.s.includes(q)?'flex':'none';});" autocomplete="off" style="margin:0 0 8px; padding:8px 11px; font-size:13px; border-radius:8px; height:36px;">
-        <div style="flex:1; overflow-y:auto; display:flex; flex-direction:column; gap:6px;">
+        <div style="position:relative; display:flex; align-items:center; margin-bottom:7px; flex-shrink:0;">
+          <input type="text" id="qpickSearchInput" placeholder="🔍 Gõ biển số (VD: 01518, 93A), tên xe, tài xế..." oninput="filterQuickFleetCheckPicker(this.value)" autocomplete="off" style="margin:0; padding:9px 32px 9px 11px; font-size:14px; font-weight:700; border-radius:9px;">
+          <button type="button" onclick="const i=document.getElementById('qpickSearchInput'); if(i){i.value=''; filterQuickFleetCheckPicker(''); i.focus();}" style="position:absolute; right:8px; background:none; border:none; color:var(--text-muted); font-size:14px; cursor:pointer; padding:4px;">✖</button>
+        </div>
+        <div id="qpickChipRow" class="fleet-chip-row" style="margin-bottom:8px; flex-shrink:0;">
+          <button type="button" class="fleet-chip active" data-qptype="all" onclick="filterQuickFleetCheckPicker(undefined, 'all')">Tất cả (${activeVehs.length})</button>
+          <button type="button" class="fleet-chip" data-qptype="truck" data-kind="truck" onclick="filterQuickFleetCheckPicker(undefined, 'truck')">Xe Tải (${cntT})</button>
+          <button type="button" class="fleet-chip" data-qptype="car" data-kind="car" onclick="filterQuickFleetCheckPicker(undefined, 'car')">Ô tô con (${cntC})</button>
+          <button type="button" class="fleet-chip" data-qptype="forklift" data-kind="forklift" onclick="filterQuickFleetCheckPicker(undefined, 'forklift')">Xe Nâng (${cntF})</button>
+        </div>
+        <div style="flex:1; overflow-y:auto; display:flex; flex-direction:column; gap:6px; padding-right:2px;">
           ${activeVehs.map(v => {
             const m = window.getFleetVehicleTypeMeta(v.type);
-            const sAttr = window.escHtml(removeAccents(`${v.plateNumber || ''} ${v.name || ''} ${v.driverName || ''} ${m.label}`).toLowerCase());
+            const sAttr = window.escHtml(`${v.plateNumber || ''} ${v.name || ''} ${v.driverName || ''} ${m.label}`);
             return `
-              <div class="qpick-veh-row" data-s="${sAttr}" onclick="openFleetCheckModal('${window.escJsStr(v.id)}', null, '${safeType}')" style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:9px 11px; background:var(--bg-dark); border:1px solid var(--card-border); border-radius:10px; cursor:pointer;">
+              <div class="qpick-veh-row" data-type="${m.key}" data-plate="${window.escHtml(v.plateNumber || '')}" data-s="${sAttr}" onclick="openFleetCheckModal('${window.escJsStr(v.id)}', null, '${safeType}')" style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:9px 11px; background:var(--bg-dark); border:1px solid var(--card-border); border-radius:10px; cursor:pointer;">
                 <div style="min-width:0; flex:1;">
                   <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
                     <span style="background:${m.bg}; color:${m.color}; padding:1px 6px; border-radius:5px; font-size:10px; font-weight:900;">${m.shortLabel}</span>
@@ -20323,10 +20365,14 @@ window.openQuickFleetCheckPicker = function(defaultLogType = 'Bảo dưỡng đ�
               </div>
             `;
           }).join('')}
+          <div id="qpickEmptyMsg" style="display:none; text-align:center; padding:26px; color:var(--text-muted); font-size:13px; font-weight:700;">Không tìm thấy xe phù hợp.</div>
         </div>
       </div>
     </div>`;
   mc.classList.remove('hidden');
+  if (!('ontouchstart' in window)) {
+    setTimeout(() => document.getElementById('qpickSearchInput')?.focus(), 40);
+  }
 };
 
 window.openQuickFleetLogAddMenu = function() {
