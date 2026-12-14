@@ -19785,6 +19785,7 @@ window.openFleetMoreMenu = function() {
       ${isHighLevel ? `<button class="sales-ghost-btn" style="width:100%;justify-content:flex-start;margin-bottom:6px;" onclick="document.getElementById('fleetMoreWrap').remove(); openVehicleFormModal();"><i class="fa-solid fa-truck-medical" style="color:#2563EB;"></i> Thêm xe mới</button>` : ''}
       ${isHighLevel ? `<button class="sales-ghost-btn" style="width:100%;justify-content:flex-start;margin-bottom:6px;" onclick="document.getElementById('fleetMoreWrap').remove(); openDriverFormModal();"><i class="fa-solid fa-id-card" style="color:#059669;"></i> Thêm tài xế / GPLX</button>` : ''}
       ${isHighLevel ? `<button class="sales-ghost-btn" style="width:100%;justify-content:flex-start;margin-bottom:6px;" onclick="document.getElementById('fleetMoreWrap').remove(); exportFleetExcel();"><i class="fa-solid fa-file-excel" style="color:#059669;"></i> Xuất Excel (4 Sheet TCO)</button>` : ''}
+    ${isHighLevel ? `<button class="sales-ghost-btn" style="width:100%;justify-content:flex-start;margin-bottom:6px;" onclick="document.getElementById('fleetMoreWrap').remove(); openFleetImportExcelModal();"><i class="fa-solid fa-file-arrow-up" style="color:#2563EB;"></i> Nhập Excel hàng loạt (Xe & TX)</button>` : ''}
       ${isHighLevel ? `<button class="sales-ghost-btn" style="width:100%;justify-content:flex-start;margin-bottom:6px;color:#D97706;" onclick="document.getElementById('fleetMoreWrap').remove(); deleteOrphanFleetLogs();"><i class="fa-solid fa-broom"></i> Dọn phiếu mồ côi</button>` : ''}
       ${window.isFleetAdmin() ? `<button class="sales-ghost-btn" style="width:100%;justify-content:flex-start;margin-bottom:6px;color:#0284C7;" onclick="document.getElementById('fleetMoreWrap').remove(); openFleetAuditModal();"><i class="fa-solid fa-shield-halved"></i> Nhật ký kiểm toán (Audit Log)</button>` : ''}
       ${window.isFleetAdmin() ? `<button class="sales-ghost-btn" style="width:100%;justify-content:flex-start;margin-bottom:6px;color:#D97706;" onclick="document.getElementById('fleetMoreWrap').remove(); openFleetTrashModal();"><i class="fa-solid fa-trash-arrow-up"></i> Thùng rác & Khôi phục</button>` : ''}
@@ -23025,6 +23026,149 @@ window.findDriverOnDateForVehicle = function(vehicleId, targetYmd) {
 window._tempFuelPhotos = [];
 window._fuelModalEditId = '';
 window._fuelStartManualEdited = false;
+  // =========================================================================
+// BỘ CHỌN XE TÌM KIẾM NHANH (SMART VEHICLE PICKER CHO ĐỘI XE 100-500 CHIẾC)
+// =========================================================================
+window.renderFleetVehiclePickerField = function(inputId, veh, onChangeFnName, isDisabled = false) {
+  const m = window.getFleetVehicleTypeMeta(veh?.type);
+  const safeInputId = window.escJsStr(inputId);
+  const safeFn = window.escJsStr(onChangeFnName || '');
+  const labelHtml = veh
+    ? `<span style="display:inline-flex; align-items:center; gap:5px; min-width:0; flex:1; overflow:hidden;">
+         <span style="background:${m.bg}; color:${m.color}; padding:1px 6px; border-radius:5px; font-size:10px; font-weight:900; flex-shrink:0;">${m.shortLabel}</span>
+         <b style="font-size:13px; color:var(--text-main); white-space:nowrap;">${window.escHtml(veh.plateNumber)}</b>
+         <span style="font-size:12px; color:var(--text-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${window.escHtml(veh.name || '')}</span>
+       </span>`
+    : `<span style="color:var(--text-muted); font-size:13px;">-- Bấm chọn xe --</span>`;
+
+  return `
+    <input type="hidden" id="${window.escHtml(inputId)}" value="${window.escHtml(veh?.id || '')}">
+    <button type="button" id="${window.escHtml(inputId)}_btn" ${isDisabled ? 'disabled' : ''}
+      onclick="openFleetVehiclePickerOverlay('${safeInputId}', '${safeFn}')"
+      style="width:100%; margin:4px 0 0; padding:8px 10px; min-height:39px; border-radius:10px; border:1px solid var(--card-border); background:var(--box-bg-custom); color:var(--box-text-custom); display:flex; align-items:center; justify-content:space-between; gap:6px; cursor:${isDisabled ? 'not-allowed' : 'pointer'}; opacity:${isDisabled ? '0.7' : '1'}; text-align:left; font-family:inherit;">
+      <span id="${window.escHtml(inputId)}_display" style="display:flex; align-items:center; gap:5px; min-width:0; flex:1; overflow:hidden;">${labelHtml}</span>
+      <i class="fa-solid fa-magnifying-glass" style="color:var(--primary); font-size:12px; flex-shrink:0;"></i>
+    </button>
+  `;
+};
+
+window._vehPickerState = { inputId: '', onChangeFnName: '', typeFilter: 'all', query: '' };
+
+window.openFleetVehiclePickerOverlay = function(inputId, onChangeFnName = '') {
+  document.getElementById('fleetVehPickerWrap')?.remove();
+  window._vehPickerState = { inputId, onChangeFnName, typeFilter: 'all', query: '' };
+
+  const activeVehs = (window.fleetVehicles || []).filter(v => !v.isDeleted && v.status !== 'inactive');
+  const cntT = activeVehs.filter(v => window.getFleetVehicleTypeMeta(v.type).key === 'truck').length;
+  const cntC = activeVehs.filter(v => window.getFleetVehicleTypeMeta(v.type).key === 'car').length;
+  const cntF = activeVehs.filter(v => window.getFleetVehicleTypeMeta(v.type).key === 'forklift').length;
+
+  const wrap = document.createElement('div');
+  wrap.id = 'fleetVehPickerWrap';
+  wrap.innerHTML = `
+    <div style="position:fixed; inset:0; z-index:9999999; background:rgba(15,23,42,0.62); backdrop-filter:blur(3px); display:flex; align-items:center; justify-content:center; padding:12px; box-sizing:border-box;" onclick="if(event.target===this) document.getElementById('fleetVehPickerWrap')?.remove()">
+      <div style="background:var(--card-bg,#fff); color:var(--text-main,#0f172a); width:100%; max-width:480px; max-height:84dvh; display:flex; flex-direction:column; padding:14px; border-radius:16px; border:1px solid var(--card-border); box-shadow:0 20px 50px rgba(0,0,0,0.3);">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; flex-shrink:0;">
+          <h3 style="font-size:15px; font-weight:900; color:var(--primary); margin:0;"><i class="fa-solid fa-magnifying-glass"></i> Tìm & Chọn Phương Tiện (${activeVehs.length})</h3>
+          <button type="button" class="sales-ghost-btn" onclick="document.getElementById('fleetVehPickerWrap')?.remove()" style="padding:4px 9px;">✖</button>
+        </div>
+
+        <div style="position:relative; display:flex; align-items:center; margin-bottom:7px; flex-shrink:0;">
+          <input type="text" id="fleetVehPickerSearch" placeholder="🔍 Gõ biển số (VD: 075, 93H), hãng xe, tài xế..." oninput="filterFleetVehiclePickerList(this.value)" autocomplete="off" style="margin:0; padding:9px 32px 9px 11px; font-size:15px; font-weight:700; border-radius:9px;">
+          <button type="button" onclick="const i=document.getElementById('fleetVehPickerSearch'); if(i){i.value=''; filterFleetVehiclePickerList(''); i.focus();}" style="position:absolute; right:8px; background:none; border:none; color:var(--text-muted); font-size:14px; cursor:pointer; padding:4px;">✖</button>
+        </div>
+
+        <div id="fleetVehPickerChips" class="fleet-chip-row" style="margin-bottom:8px; flex-shrink:0;">
+          <button type="button" class="fleet-chip active" data-vptype="all" onclick="filterFleetVehiclePickerList(undefined, 'all')">Tất cả (${activeVehs.length})</button>
+          <button type="button" class="fleet-chip" data-vptype="truck" data-kind="truck" onclick="filterFleetVehiclePickerList(undefined, 'truck')">Xe Tải (${cntT})</button>
+          <button type="button" class="fleet-chip" data-vptype="car" data-kind="car" onclick="filterFleetVehiclePickerList(undefined, 'car')">Ô tô con (${cntC})</button>
+          <button type="button" class="fleet-chip" data-vptype="forklift" data-kind="forklift" onclick="filterFleetVehiclePickerList(undefined, 'forklift')">Xe Nâng (${cntF})</button>
+        </div>
+
+        <div id="fleetVehPickerList" style="flex:1; overflow-y:auto; display:flex; flex-direction:column; gap:6px; padding-right:2px;"></div>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(wrap);
+  window.filterFleetVehiclePickerList('', 'all');
+  if (!('ontouchstart' in window)) {
+    setTimeout(() => document.getElementById('fleetVehPickerSearch')?.focus(), 40);
+  }
+};
+
+window.filterFleetVehiclePickerList = function(queryVal, typeVal) {
+  if (queryVal !== undefined) window._vehPickerState.query = queryVal;
+  if (typeVal !== undefined) window._vehPickerState.typeFilter = typeVal;
+
+  const { inputId, typeFilter, query } = window._vehPickerState;
+  const curSelectedId = document.getElementById(inputId)?.value || '';
+
+  document.querySelectorAll('#fleetVehPickerChips [data-vptype]').forEach(b => {
+    b.classList.toggle('active', b.getAttribute('data-vptype') === typeFilter);
+  });
+
+  const activeVehs = (window.fleetVehicles || []).filter(v => !v.isDeleted && v.status !== 'inactive');
+  const matched = [];
+  for (let i = 0; i < activeVehs.length; i++) {
+    const v = activeVehs[i];
+    const m = window.getFleetVehicleTypeMeta(v.type);
+    if (typeFilter !== 'all' && m.key !== typeFilter) continue;
+    let score = 0;
+    if (query && query.trim()) {
+      const fullTxt = `${v.plateNumber || ''} ${v.name || ''} ${v.driverName || ''} ${m.label}`;
+      const r = window.matchFleetSmartSearch(query, v.plateNumber, fullTxt);
+      if (!r.matched) continue;
+      score = r.score;
+    }
+    matched.push({ v, m, score });
+  }
+
+  matched.sort((a, b) => (a.score - b.score) || String(a.v.plateNumber || '').localeCompare(String(b.v.plateNumber || ''), 'vi'));
+  const slice = matched.slice(0, 40);
+  const host = document.getElementById('fleetVehPickerList');
+  if (!host) return;
+
+  host.innerHTML = slice.length > 0 ? slice.map(({ v, m }) => {
+    const isSel = v.id === curSelectedId;
+    return `
+      <div onclick="selectFleetVehicleFromPicker('${window.escJsStr(v.id)}')" style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:9px 11px; border-radius:10px; cursor:pointer; background:${isSel ? 'rgba(37,99,235,0.1)' : 'var(--bg-dark)'}; border:1px solid ${isSel ? 'var(--primary)' : 'var(--card-border)'};">
+        <div style="min-width:0; flex:1;">
+          <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+            <span style="background:${m.bg}; color:${m.color}; padding:1px 6px; border-radius:5px; font-size:10px; font-weight:900;">${m.shortLabel}</span>
+            <b style="font-size:13.5px; color:var(--text-main);">${window.escHtml(v.plateNumber)}</b>
+            <span style="font-size:12px; color:var(--text-muted);">${window.escHtml(v.name || '')}</span>
+          </div>
+          <div style="font-size:11.5px; color:var(--text-muted); margin-top:2px;">
+            ${window.escHtml(v.driverName || 'Chưa gán TX')} • <b>${Number(v.currentMeter || 0).toLocaleString('en-US')} ${v.meterUnit || m.meterUnit}</b>
+          </div>
+        </div>
+        ${isSel ? `<i class="fa-solid fa-circle-check" style="color:var(--primary); font-size:15px;"></i>` : `<i class="fa-solid fa-chevron-right" style="color:var(--text-muted); font-size:11px;"></i>`}
+      </div>
+    `;
+  }).join('') + (matched.length > slice.length ? `<div style="text-align:center; font-size:11.5px; color:var(--text-muted); padding:6px;">Đang hiện ${slice.length}/${matched.length} xe — gõ thêm số biển để thu hẹp.</div>` : '')
+    : `<div style="text-align:center; padding:26px; color:var(--text-muted); font-size:13px; font-weight:700;">Không tìm thấy xe phù hợp.</div>`;
+};
+
+window.selectFleetVehicleFromPicker = function(vehId) {
+  const { inputId, onChangeFnName } = window._vehPickerState || {};
+  const v = (window.fleetVehicles || []).find(x => x.id === vehId);
+  if (!v || !inputId) return;
+  const hiddenInp = document.getElementById(inputId);
+  if (hiddenInp) hiddenInp.value = v.id;
+  const dispEl = document.getElementById(`${inputId}_display`);
+  if (dispEl) {
+    const m = window.getFleetVehicleTypeMeta(v.type);
+    dispEl.innerHTML = `
+      <span style="background:${m.bg}; color:${m.color}; padding:1px 6px; border-radius:5px; font-size:10px; font-weight:900; flex-shrink:0;">${m.shortLabel}</span>
+      <b style="font-size:13px; color:var(--text-main); white-space:nowrap;">${window.escHtml(v.plateNumber)}</b>
+      <span style="font-size:12px; color:var(--text-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${window.escHtml(v.name || '')}</span>
+    `;
+  }
+  document.getElementById('fleetVehPickerWrap')?.remove();
+  if (onChangeFnName && typeof window[onChangeFnName] === 'function') {
+    window[onChangeFnName]();
+  }
+};
 
 window.openFleetFuelModal = function(preselectVehId = '', editLogId = null) {
   const activeVehs = (window.fleetVehicles || []).filter(v => !v.isDeleted && v.status !== 'inactive');
@@ -23070,11 +23214,7 @@ window.openFleetFuelModal = function(preselectVehId = '', editLogId = null) {
           <div class="fleet-form-grid fleet-form-grid-2">
             <div>
               <label style="font-size:11.5px; font-weight:800; color:var(--text-muted);">Chọn phương tiện *</label>
-              <select id="ffVehId" ${isEdit ? 'disabled' : ''} onchange="onFleetFuelVehChange()" style="margin:4px 0 0; padding:9px; font-size:13px; font-weight:800;">
-                ${activeVehs.map(v => {
-                  const m = window.getFleetVehicleTypeMeta(v.type);
-                  return `<option value="${window.escHtml(v.id)}" ${v.id === selVeh.id ? 'selected' : ''}>[${m.shortLabel}] ${window.escHtml(v.plateNumber)} — ${window.escHtml(v.name || '')}</option>`;
-                }).join('')}
+              ${window.renderFleetVehiclePickerField('ffVehId', selVeh, 'onFleetFuelVehChange', isEdit)}
               </select>
             </div>
             <div>
@@ -23635,9 +23775,7 @@ window.openFleetExpenseModal = function(preselectVehId = '', defaultType = 'Phí
           <div class="fleet-form-grid fleet-form-grid-2">
             <div>
               <label style="font-size:11.5px; font-weight:800; color:var(--text-muted);">Chọn phương tiện *</label>
-              <select id="feVehId" ${isEdit ? 'disabled' : ''} onchange="onFleetExpenseTypeOrDateChange()" style="margin:4px 0 0; padding:9px; font-size:13px; font-weight:800;">
-                ${activeVehs.map(v => `<option value="${window.escHtml(v.id)}" ${v.id === selVeh.id ? 'selected' : ''}>${window.escHtml(v.plateNumber)} — ${window.escHtml(v.name || '')}</option>`).join('')}
-              </select>
+              ${window.renderFleetVehiclePickerField('feVehId', selVeh, 'onFleetExpenseTypeOrDateChange', isEdit)}
             </div>
             <div>
               <label style="font-size:11.5px; font-weight:800; color:var(--text-muted);">Loại chi phí / sự vụ *</label>
@@ -23995,9 +24133,7 @@ window.openFleetHandoverModal = function(preselectVehId = '') {
           <div class="fleet-form-grid fleet-form-grid-2">
             <div>
               <label style="font-size:11.5px; font-weight:800; color:var(--text-muted);">Xe bàn giao *</label>
-              <select id="fhVehId" onchange="onFleetHandoverVehChange()" style="margin:4px 0 0; padding:9px; font-size:13px; font-weight:800;">
-                ${activeVehs.map(v => `<option value="${window.escHtml(v.id)}" ${v.id === selVeh.id ? 'selected' : ''}>${window.escHtml(v.plateNumber)} — ${window.escHtml(v.name || '')}</option>`).join('')}
-              </select>
+              ${window.renderFleetVehiclePickerField('fhVehId', selVeh, 'onFleetHandoverVehChange', false)}
             </div>
             <div>
               <label style="font-size:11.5px; font-weight:800; color:var(--text-muted);">Ngày bàn giao *</label>
@@ -25262,7 +25398,434 @@ window.exportFleetExcel = function() {
   if (typeof playSystemSound === 'function') playSystemSound('success');
   alert(`✅ Đã xuất Excel 4 Sheet (${scopeLabel} • ${Math.max(0, sheetLogs.length - (sheetLogs.length > 0 ? 1 : 0))} phiếu)!`);
 };
+// =========================================================================
+// NHẬP EXCEL HÀNG LOẠT: HỒ SƠ ĐỘI XE (HoSoDoiXe) & TÀI XẾ / GPLX (TaiXe_GPLX)
+// =========================================================================
+window._fleetImportPreview = null;
 
+window.downloadFleetImportTemplate = function() {
+  const sampleVehicles = [
+    {
+      "Loại Xe": "Xe Tải", "Biển Số / Mã Xe": "93H-075.78", "Tên / Model": "Hyundai Mighty 3.5T",
+      "Trạng Thái": "Đang hoạt động", "Phụ Trách": "Nguyễn Văn A", "Thông Số": "Thùng kín 3.5 tấn",
+      "Đồng Hồ Hiện Tại": 45000, "Mốc BD Gần Nhất": 42000, "Chu Kỳ BD Lớn": 5000,
+      "Chu Kỳ Nhắc Nhập KM": 15, "Định Mức Chuẩn": 12.5,
+      "Hạn Đăng Kiểm": "15/06/2027", "Hạn Bảo Hiểm": "20/12/2027", "Hạn Phí ĐB": "15/06/2027", "Ghi Chú": ""
+    },
+    {
+      "Loại Xe": "Ô tô con", "Biển Số / Mã Xe": "93A-123.45", "Tên / Model": "Toyota Fortuner",
+      "Trạng Thái": "Đang hoạt động", "Phụ Trách": "Trần Văn B", "Thông Số": "7 chỗ số tự động",
+      "Đồng Hồ Hiện Tại": 32000, "Mốc BD Gần Nhất": 30000, "Chu Kỳ BD Lớn": 5000,
+      "Chu Kỳ Nhắc Nhập KM": 30, "Định Mức Chuẩn": 8.5,
+      "Hạn Đăng Kiểm": "01/08/2027", "Hạn Bảo Hiểm": "01/08/2027", "Hạn Phí ĐB": "01/08/2027", "Ghi Chú": ""
+    },
+    {
+      "Loại Xe": "Xe Nâng", "Biển Số / Mã Xe": "XN-01", "Tên / Model": "Komatsu 1.8T Điện",
+      "Trạng Thái": "Đang hoạt động", "Phụ Trách": "Lê Văn C", "Thông Số": "Bình 48V, khung 4m",
+      "Đồng Hồ Hiện Tại": 1200, "Mốc BD Gần Nhất": 1000, "Chu Kỳ BD Lớn": 250,
+      "Chu Kỳ Nhắc Nhập KM": 15, "Định Mức Chuẩn": 0,
+      "Hạn Đăng Kiểm": "10/10/2027", "Hạn Bảo Hiểm": "", "Hạn Phí ĐB": "", "Ghi Chú": "Châm nước cất 15 ngày/lần"
+    }
+  ];
+  const sampleDrivers = [
+    {
+      "Mã NV": "TX-01", "Họ Và Tên": "Nguyễn Văn A", "SĐT": "0901234567", "CCCD": "070090001234",
+      "Vị Trí": "Tài xế Xe Tải", "Số GPLX": "700190012345", "Hạng GPLX": "C",
+      "Ngày Cấp": "10/05/2023", "Hết Hạn GPLX": "10/05/2028", "Hạn CC Xe Nâng": "", "Hạn Khám SK": "10/05/2027"
+    },
+    {
+      "Mã NV": "TX-02", "Họ Và Tên": "Lê Văn C", "SĐT": "0907654321", "CCCD": "070092005678",
+      "Vị Trí": "Vận hành Xe Nâng", "Số GPLX": "", "Hạng GPLX": "",
+      "Ngày Cấp": "", "Hết Hạn GPLX": "", "Hạn CC Xe Nâng": "15/11/2028", "Hạn Khám SK": "15/06/2027"
+    }
+  ];
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(sampleVehicles), "HoSoDoiXe");
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(sampleDrivers), "TaiXe_GPLX");
+  XLSX.writeFile(wb, "Mau_Nhap_DoiXe_TaiXe_DMS.xlsx");
+};
+
+window.openFleetImportExcelModal = function() {
+  if (!window.isFleetHighLevel()) return alert("⛔ Chỉ Admin hoặc Manager mới có quyền nhập Excel đội xe!");
+  window._fleetImportPreview = null;
+  const mc = document.getElementById('dynamicModalContainer');
+  if (!mc) return;
+
+  mc.innerHTML = `
+    <div class="modal" style="display:flex; z-index:999999;" onclick="if(event.target===this) closeDynamicModal()">
+      <div class="modal-content fullscreen-modal" style="max-width:640px; padding:16px !important;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; border-bottom:1px solid var(--card-border); padding-bottom:10px; flex-shrink:0;">
+          <div>
+            <h3 style="font-size:16px; font-weight:900; color:var(--primary); margin:0;"><i class="fa-solid fa-file-arrow-up"></i> Nhập Excel Hàng Loạt (Xe & Tài Xế)</h3>
+            <div style="font-size:11.5px; color:var(--text-muted); font-weight:700; margin-top:2px;">Hỗ trợ nhập 100–300 xe & tài xế 1 lượt • Trùng biển số sẽ tự cập nhật thông minh</div>
+          </div>
+          <button type="button" class="sales-ghost-btn" onclick="closeDynamicModal()">✖ Đóng</button>
+        </div>
+
+        <div style="background:rgba(37,99,235,0.06); border:1px dashed rgba(37,99,235,0.35); border-radius:12px; padding:12px; margin-bottom:10px; flex-shrink:0;">
+          <div style="font-size:12.5px; color:var(--text-main); line-height:1.5;">
+            Hệ thống đọc tự động 2 sheet <b>HoSoDoiXe</b> và <b>TaiXe_GPLX</b> (dùng được cả file mẫu lẫn file vừa xuất từ nút <i>Xuất Excel</i>).<br>
+            <span style="color:#047857; font-weight:700;">An toàn:</span> Các ô để trống trong Excel sẽ <b>không</b> xóa mất dữ liệu cũ đang có trên xe/tài xế.
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:10px;">
+            <button type="button" class="sales-ghost-btn" onclick="downloadFleetImportTemplate()" style="color:#059669; border-color:rgba(5,150,105,0.35); font-weight:800;">
+              <i class="fa-solid fa-file-excel"></i> 1. Tải File Mẫu (.xlsx)
+            </button>
+            <label class="btn btn-blue btn-sm" style="cursor:pointer; margin:0; padding:8px 14px; font-weight:900;">
+              <i class="fa-solid fa-folder-open"></i> 2. Chọn File Excel Đã Điền
+              <input type="file" accept=".xlsx, .xls, .csv" style="display:none;" onchange="handleFleetImportExcelFile(event)">
+            </label>
+          </div>
+        </div>
+
+        <div id="fleetImportPreviewHost" style="flex:1; overflow-y:auto; display:flex; flex-direction:column; gap:8px;">
+          <div style="text-align:center; padding:36px 16px; color:var(--text-muted); font-size:13px; font-weight:700;">
+            Chưa chọn tệp Excel nào. Bấm <b>Tải File Mẫu</b> nếu bạn chưa có file chuẩn.
+          </div>
+        </div>
+
+        <div style="padding-top:10px; border-top:1px solid var(--card-border); margin-top:10px; flex-shrink:0; display:flex; gap:8px;">
+          <button type="button" class="btn" style="flex:1; justify-content:center; padding:12px;" onclick="closeDynamicModal()">Đóng</button>
+          <button type="button" id="btnExecFleetImport" class="btn btn-green" disabled onclick="executeFleetImportExcel()" style="flex:2; justify-content:center; padding:12px; font-size:14px; font-weight:900; opacity:0.5;">
+            <i class="fa-solid fa-cloud-arrow-up"></i> XÁC NHẬN LƯU LÊN HỆ THỐNG
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+  mc.classList.remove('hidden');
+};
+
+window.handleFleetImportExcelFile = function(event) {
+  const file = event.target.files?.[0];
+  if (!file) return;
+
+  const parseDateYmd = (val) => {
+    if (val === undefined || val === null || val === '') return '';
+    if (typeof val === 'number' && val > 20000 && val < 90000) {
+      const d = new Date(Date.UTC(1899, 11, 30) + Math.round(val) * 86400000);
+      return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+    }
+    const s = String(val).trim().split(' ')[0];
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+    const sep = s.includes('/') ? '/' : (s.includes('-') ? '-' : '');
+    if (sep) {
+      const p = s.split(sep);
+      if (p.length === 3) {
+        let y = p[2], m = p[1], d = p[0];
+        if (p[0].length === 4) { y = p[0]; m = p[1]; d = p[2]; }
+        if (y.length === 2) y = '20' + y;
+        const yi = parseInt(y, 10), mi = parseInt(m, 10), di = parseInt(d, 10);
+        if (yi >= 1950 && yi <= 2100 && mi >= 1 && mi <= 12 && di >= 1 && di <= 31) {
+          return `${yi}-${String(mi).padStart(2, '0')}-${String(di).padStart(2, '0')}`;
+        }
+      }
+    }
+    return '';
+  };
+
+  const normKey = (k) => removeAccents(String(k || '')).toLowerCase().replace(/[^a-z0-9]/g, '');
+  const pickCol = (rowObj, aliases) => {
+    for (const [k, v] of Object.entries(rowObj)) {
+      const nk = normKey(k);
+      if (aliases.includes(nk) && v !== undefined && v !== null && String(v).trim() !== '') return v;
+    }
+    return '';
+  };
+  const parseFloatSafe = (v) => {
+    const m = String(v ?? '').replace(/,/g, '.').match(/\d+(\.\d+)?/);
+    return m ? Number(m[0]) : 0;
+  };
+  const parseIntSafe = (v) => {
+    const clean = String(v ?? '').replace(/[^0-9]/g, '');
+    return clean ? Number(clean) : 0;
+  };
+
+  const reader = new FileReader();
+  reader.onload = (ev) => {
+    try {
+      const wb = XLSX.read(new Uint8Array(ev.target.result), { type: 'array' });
+      const nowIso = new Date().toISOString();
+      const { todayStr } = window.getVnTodayAndMonth();
+
+      const normPlate = (s) => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+      const existingVehMap = new Map();
+      (window.fleetVehicles || []).forEach(v => {
+        const np = normPlate(v.plateNumber);
+        if (np) existingVehMap.set(np, v);
+      });
+
+      const normDigits = (s) => String(s || '').replace(/[^0-9]/g, '');
+      const existingDrvList = (window.fleetDrivers || []).filter(d => !d.isDeleted);
+      const findExistingDrv = (phone, cccd, lic, fullName) => {
+        const pd = normDigits(phone), ca = normPlate(cccd), la = normPlate(lic), fn = removeAccents(String(fullName || '').trim().toLowerCase());
+        return existingDrvList.find(d =>
+          (pd.length >= 9 && normDigits(d.phone) === pd) ||
+          (ca.length >= 9 && normPlate(d.cccd) === ca) ||
+          (la.length >= 6 && normPlate(d.licenseNumber) === la) ||
+          (fn && removeAccents(String(d.fullName || '').trim().toLowerCase()) === fn)
+        ) || null;
+      };
+
+      const driversToUpsert = [];
+      const vehiclesToUpsert = [];
+      let drvNew = 0, drvUpd = 0, vehNew = 0, vehUpd = 0;
+      const skippedNotes = [];
+
+      // 1. ĐỌC SHEET TÀI XẾ TRƯỚC (để tự liên kết driverId cho xe)
+      const drvSheetName = wb.SheetNames.find(n => normKey(n).includes('taixe') || normKey(n).includes('driver') || normKey(n).includes('gplx'));
+      const importedDrvByName = new Map();
+      if (drvSheetName) {
+        const rows = XLSX.utils.sheet_to_json(wb.Sheets[drvSheetName], { defval: '' });
+        const seenDrv = new Set();
+        rows.forEach((r, idx) => {
+          const fullName = String(pickCol(r, ['hovaten', 'tentaixe', 'fullname', 'hoten'])).trim();
+          if (!fullName) return;
+          const phone = String(pickCol(r, ['sdt', 'sodienthoai', 'phone', 'dienthoai'])).trim();
+          const cccd = String(pickCol(r, ['cccd', 'cmnd'])).trim();
+          const licNum = String(pickCol(r, ['sogplx', 'gplx', 'licensenumber'])).trim().toUpperCase();
+          const dedupKey = normDigits(phone) || normPlate(cccd) || normPlate(licNum) || removeAccents(fullName.toLowerCase());
+          if (seenDrv.has(dedupKey)) return;
+          seenDrv.add(dedupKey);
+
+          const oldD = findExistingDrv(phone, cccd, licNum, fullName);
+          const rawPos = removeAccents(String(pickCol(r, ['vitri', 'loaixe', 'drivertype']))).toLowerCase();
+          let driverType = oldD?.driverType || 'truck';
+          if (rawPos.includes('nang') && rawPos.includes('tai')) driverType = 'both';
+          else if (rawPos.includes('da phuong tien') || rawPos.includes('both')) driverType = 'both';
+          else if (rawPos.includes('nang') || rawPos.includes('forklift')) driverType = 'forklift';
+          else if (rawPos.includes('oto') || rawPos.includes('con') || rawPos.includes('du lich') || rawPos.includes('car')) driverType = 'car';
+          else if (rawPos.includes('tai') || rawPos.includes('truck')) driverType = 'truck';
+
+          const dId = oldD ? oldD.id : ('drv_' + Date.now() + '_x' + idx);
+          const empCode = String(pickCol(r, ['manv', 'employeecode'])).trim().toUpperCase();
+          const licClass = String(pickCol(r, ['hanggplx', 'hangbang', 'licenseclass'])).trim().toUpperCase().replace(/^HANG\s*/i, '');
+          const licIssue = parseDateYmd(pickCol(r, ['ngaycap', 'ngaycapgplx', 'licenseissuedate']));
+          const licExp = parseDateYmd(pickCol(r, ['hethangplx', 'hangplx', 'licenseexpiry']));
+          const certExp = parseDateYmd(pickCol(r, ['hanccxenang', 'hanchungchixenang', 'forkliftcertexpiry']));
+          const healthNext = parseDateYmd(pickCol(r, ['hankhamsk', 'khamsk', 'healthchecknextdate']));
+
+          const payload = {
+            ...(oldD || {}),
+            id: dId,
+            fullName,
+            phone: phone || oldD?.phone || '',
+            employeeCode: empCode || oldD?.employeeCode || '',
+            cccd: cccd || oldD?.cccd || '',
+            driverType,
+            status: oldD?.status || 'active',
+            licenseNumber: licNum || oldD?.licenseNumber || '',
+            licenseClass: licClass || oldD?.licenseClass || '',
+            licenseIssueDate: licIssue || oldD?.licenseIssueDate || '',
+            licenseExpiry: licExp || oldD?.licenseExpiry || '',
+            forkliftCertExpiry: certExp || oldD?.forkliftCertExpiry || '',
+            healthCheckNextDate: healthNext || oldD?.healthCheckNextDate || '',
+            isDeleted: false,
+            updatedAt: nowIso
+          };
+          driversToUpsert.push({ isNew: !oldD, payload });
+          importedDrvByName.set(removeAccents(fullName.toLowerCase()), payload);
+          if (oldD) drvUpd++; else drvNew++;
+        });
+      }
+
+      // 2. ĐỌC SHEET HỒ SƠ ĐỘI XE
+      const vehSheetName = wb.SheetNames.find(n => normKey(n).includes('doixe') || normKey(n).includes('vehicle') || normKey(n).includes('xe'))
+        || (wb.SheetNames[0] !== drvSheetName ? wb.SheetNames[0] : '');
+      if (vehSheetName) {
+        const rows = XLSX.utils.sheet_to_json(wb.Sheets[vehSheetName], { defval: '' });
+        const seenPlates = new Set();
+        rows.forEach((r, idx) => {
+          const plateRaw = String(pickCol(r, ['biensomaxe', 'bienso', 'bks', 'platenumber', 'maxe'])).trim().toUpperCase();
+          const np = normPlate(plateRaw);
+          if (!np) return;
+          if (seenPlates.has(np)) { skippedNotes.push(`Trùng biển số trong file: ${plateRaw}`); return; }
+          seenPlates.add(np);
+
+          const oldV = existingVehMap.get(np) || null;
+          const rawType = removeAccents(String(pickCol(r, ['loaixe', 'loaiphuongtien', 'type']))).toLowerCase();
+          let vType = oldV?.type || 'truck';
+          if (rawType.includes('nang') || rawType.includes('forklift')) vType = 'forklift';
+          else if (rawType.includes('oto') || rawType.includes('con') || rawType.includes('du lich') || rawType.includes('car')) vType = 'car';
+          else if (rawType.includes('tai') || rawType.includes('truck')) vType = 'truck';
+          const meta = window.getFleetVehicleTypeMeta(vType);
+
+          const rawStatus = removeAccents(String(pickCol(r, ['trangthai', 'status']))).toLowerCase();
+          let status = oldV?.status || 'active';
+          if (rawStatus.includes('sua') || rawStatus.includes('maint')) status = 'maintenance';
+          else if (rawStatus.includes('ngung') || rawStatus.includes('nghi') || rawStatus.includes('inactive')) status = 'inactive';
+          else if (rawStatus.includes('hoatdong') || rawStatus.includes('active')) status = 'active';
+
+          const vName = String(pickCol(r, ['tenmodel', 'tenxe', 'model', 'name'])).trim() || oldV?.name || plateRaw;
+          const drvName = String(pickCol(r, ['phutrach', 'taixe', 'drivername'])).trim() || oldV?.driverName || '';
+          let driverId = oldV?.driverId || '';
+          if (drvName) {
+            const dnKey = removeAccents(drvName.toLowerCase());
+            const matchedDrv = importedDrvByName.get(dnKey) || existingDrvList.find(d => removeAccents(String(d.fullName || '').trim().toLowerCase()) === dnKey);
+            if (matchedDrv) driverId = matchedDrv.id;
+          }
+
+          const rawCurM = pickCol(r, ['donghohientai', 'kmhientai', 'currentmeter', 'odo']);
+          const rawLastM = pickCol(r, ['mocbdgannhat', 'kmbdgannhat', 'lastmaintmeter']);
+          const rawIntM = pickCol(r, ['chukybdlon', 'maintintervalmeter']);
+          const rawRemDays = pickCol(r, ['chukynhacnhapkm', 'meterreminderdays']);
+          const rawNorm = pickCol(r, ['dinhmucchuan', 'dinhmuc', 'fuelnorm']);
+
+          const curM = rawCurM !== '' ? parseIntSafe(rawCurM) : Number(oldV?.currentMeter || 0);
+          const lastM = rawLastM !== '' ? parseIntSafe(rawLastM) : (oldV ? Number(oldV.lastMaintMeter || 0) : curM);
+          const intM = rawIntM !== '' ? parseIntSafe(rawIntM) : (oldV ? Number(oldV.maintIntervalMeter ?? meta.defaultIntervalMeter) : meta.defaultIntervalMeter);
+          let remDays = oldV ? Number(oldV.meterReminderDays ?? meta.defaultMeterReminderDays) : meta.defaultMeterReminderDays;
+          if (rawRemDays !== '') {
+            const rStr = removeAccents(String(rawRemDays)).toLowerCase();
+            if (rStr.includes('tat') || rStr === '0') remDays = 0;
+            else { const n = parseIntSafe(rawRemDays); if ([0, 15, 30].includes(n)) remDays = n; }
+          }
+          const fuelNorm = rawNorm !== '' ? parseFloatSafe(rawNorm) : Number(oldV?.fuelNorm || 0);
+          const inspExp = parseDateYmd(pickCol(r, ['handangkiem', 'hankiemdinh', 'inspectionexpiry']));
+          const insExp = parseDateYmd(pickCol(r, ['hanbaohiem', 'insuranceexpiry']));
+          const roadExp = parseDateYmd(pickCol(r, ['hanphidb', 'hanphibaotridb', 'roadfeeexpiry']));
+          const lastMeterDt = parseDateYmd(pickCol(r, ['ngaynhapkmgannhat', 'lastmeterupdateddate']))
+            || (curM > 0 && !oldV?.lastMeterUpdatedDate ? todayStr : (oldV?.lastMeterUpdatedDate || ''));
+
+          const vId = oldV ? oldV.id : ('veh_' + Date.now() + '_x' + idx);
+          const payload = {
+            ...(oldV || {}),
+            id: vId,
+            type: meta.key,
+            status,
+            plateNumber: plateRaw,
+            name: vName,
+            driverId,
+            driverName: drvName,
+            specs: String(pickCol(r, ['thongso', 'thongsokythuat', 'specs'])).trim() || oldV?.specs || '',
+            fuelNorm,
+            meterUnit: meta.meterUnit,
+            currentMeter: curM,
+            lastMaintMeter: lastM,
+            maintIntervalMeter: intM,
+            meterReminderDays: remDays,
+            lastMeterUpdatedDate: lastMeterDt,
+            maintIntervalDays: oldV ? Number(oldV.maintIntervalDays || 0) : meta.defaultIntervalDays,
+            inspectionExpiry: inspExp || oldV?.inspectionExpiry || '',
+            insuranceExpiry: insExp || oldV?.insuranceExpiry || '',
+            roadFeeExpiry: meta.hasRoadFee ? (roadExp || oldV?.roadFeeExpiry || '') : '',
+            notes: String(pickCol(r, ['ghichu', 'notes'])).trim() || oldV?.notes || '',
+            isDeleted: false,
+            updatedAt: nowIso
+          };
+          vehiclesToUpsert.push({ isNew: !oldV, payload });
+          if (oldV) vehUpd++; else vehNew++;
+        });
+      }
+
+      if (vehiclesToUpsert.length === 0 && driversToUpsert.length === 0) {
+        return alert("⚠️ Không đọc được dòng Xe hoặc Tài xế hợp lệ nào từ file Excel!");
+      }
+
+      window._fleetImportPreview = { fileName: file.name, vehiclesToUpsert, driversToUpsert, vehNew, vehUpd, drvNew, drvUpd, skippedNotes };
+
+      const host = document.getElementById('fleetImportPreviewHost');
+      if (host) {
+        host.innerHTML = `
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+            <div style="background:var(--bg-dark); border:1px solid var(--card-border); border-radius:10px; padding:10px; text-align:center;">
+              <div style="font-size:11.5px; font-weight:800; color:var(--text-muted);">HỒ SƠ ĐỘI XE</div>
+              <div style="font-size:18px; font-weight:900; color:var(--primary); margin:3px 0;">${vehiclesToUpsert.length} xe</div>
+              <div style="font-size:11.5px; color:var(--text-muted);">Thêm mới: <b style="color:#059669;">${vehNew}</b> • Cập nhật: <b style="color:#D97706;">${vehUpd}</b></div>
+            </div>
+            <div style="background:var(--bg-dark); border:1px solid var(--card-border); border-radius:10px; padding:10px; text-align:center;">
+              <div style="font-size:11.5px; font-weight:800; color:var(--text-muted);">TÀI XẾ & GPLX</div>
+              <div style="font-size:18px; font-weight:900; color:#059669; margin:3px 0;">${driversToUpsert.length} tài xế</div>
+              <div style="font-size:11.5px; color:var(--text-muted);">Thêm mới: <b style="color:#059669;">${drvNew}</b> • Cập nhật: <b style="color:#D97706;">${drvUpd}</b></div>
+            </div>
+          </div>
+          ${skippedNotes.length > 0 ? `<div style="background:rgba(217,119,6,0.09); border:1px dashed #D97706; border-radius:9px; padding:8px 10px; font-size:11.5px; color:#B45309; font-weight:700;">⚠️ Đã bỏ qua ${skippedNotes.length} dòng trùng lặp trong file: ${window.escHtml(skippedNotes.slice(0, 5).join('; '))}</div>` : ''}
+          ${vehiclesToUpsert.length > 0 ? `
+            <div style="font-size:12px; font-weight:900; color:var(--text-main); margin-top:4px;">Xem trước danh sách xe (${Math.min(15, vehiclesToUpsert.length)}/${vehiclesToUpsert.length}):</div>
+            ${vehiclesToUpsert.slice(0, 15).map(({ isNew, payload: p }) => {
+              const m = window.getFleetVehicleTypeMeta(p.type);
+              return `<div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:7px 10px; background:var(--card-bg); border:1px solid var(--card-border); border-radius:8px; font-size:12px;">
+                <div><span style="background:${m.bg}; color:${m.color}; padding:1px 6px; border-radius:5px; font-size:10px; font-weight:900;">${m.shortLabel}</span> <b>${window.escHtml(p.plateNumber)}</b> — ${window.escHtml(p.name)}</div>
+                <span style="font-size:11px; font-weight:800; color:${isNew ? '#059669' : '#D97706'};">${isNew ? '+ Mới' : '↻ Cập nhật'}</span>
+              </div>`;
+            }).join('')}
+          ` : ''}
+        `;
+      }
+      const btn = document.getElementById('btnExecFleetImport');
+      if (btn) {
+        btn.disabled = false;
+        btn.style.opacity = '1';
+        btn.innerHTML = `<i class="fa-solid fa-cloud-arrow-up"></i> LƯU ${vehiclesToUpsert.length} XE & ${driversToUpsert.length} TÀI XẾ`;
+      }
+    } catch (err) {
+      alert("⛔ Lỗi đọc file Excel: " + err.message);
+    } finally {
+      event.target.value = '';
+    }
+  };
+  reader.readAsArrayBuffer(file);
+};
+
+window.executeFleetImportExcel = async function() {
+  const data = window._fleetImportPreview;
+  if (!data) return;
+  const { fileName, vehiclesToUpsert, driversToUpsert, vehNew, vehUpd, drvNew, drvUpd } = data;
+  const btn = document.getElementById('btnExecFleetImport');
+  if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Đang đồng bộ lên đám mây...'; }
+
+  try {
+    const ops = [
+      ...driversToUpsert.map(x => ({ col: 'fleetDrivers', id: x.payload.id, payload: x.payload })),
+      ...vehiclesToUpsert.map(x => ({ col: 'fleetVehicles', id: x.payload.id, payload: x.payload }))
+    ];
+
+    for (let i = 0; i < ops.length; i += 390) {
+      const chunk = ops.slice(i, i + 390);
+      const batch = writeBatch(db);
+      chunk.forEach(op => batch.set(doc(db, op.col, op.id), op.payload, { merge: true }));
+      if (i === 0 && typeof window.appendFleetAuditToBatch === 'function') {
+        window.appendFleetAuditToBatch(batch, {
+          action: 'CREATE',
+          entityType: 'vehicle',
+          entityId: 'bulk_excel_' + Date.now(),
+          entityTitle: `Nhập Excel hàng loạt (${fileName})`,
+          diff: [{
+            field: 'plateNumber',
+            label: 'Kết quả nhập Excel',
+            before: '—',
+            after: `Xe: +${vehNew} mới / ${vehUpd} cập nhật • Tài xế: +${drvNew} mới / ${drvUpd} cập nhật`
+          }],
+          reason: `Nhập hàng loạt từ file ${fileName}`
+        });
+      }
+      await batch.commit();
+    }
+
+    driversToUpsert.forEach(({ payload }) => {
+      const idx = window.fleetDrivers.findIndex(d => d.id === payload.id);
+      if (idx > -1) window.fleetDrivers[idx] = payload;
+      else window.fleetDrivers.push(payload);
+    });
+    window.fleetDrivers.sort((a, b) => String(a.fullName || '').localeCompare(String(b.fullName || ''), 'vi'));
+
+    vehiclesToUpsert.forEach(({ payload }) => {
+      const idx = window.fleetVehicles.findIndex(v => v.id === payload.id);
+      if (idx > -1) window.fleetVehicles[idx] = payload;
+      else window.fleetVehicles.push(payload);
+    });
+    window.fleetVehicles.sort((a, b) => String(a.plateNumber || '').localeCompare(String(b.plateNumber || ''), 'vi'));
+
+    window.recalculateFleetAlertBadge();
+    closeDynamicModal();
+    window.renderFleetActiveSubTab();
+    if (typeof playSystemSound === 'function') playSystemSound('success');
+    alert(`✅ Nhập Excel thành công!\n• Đội xe: ${vehNew} thêm mới, ${vehUpd} cập nhật\n• Tài xế: ${drvNew} thêm mới, ${drvUpd} cập nhật`);
+  } catch (err) {
+    if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fa-solid fa-cloud-arrow-up"></i> THỬ LƯU LẠI'; }
+    alert("⛔ Lỗi lưu dữ liệu Excel: " + err.message);
+  }
+};
 window._fleetCleanupPreview = { cutoffDate: '', docs: [], totalPhotos: 0, totalMB: 0 };
 
 window.openCleanupFleetPhotosModal = function() {
