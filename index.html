@@ -19433,6 +19433,7 @@ window.buildFleetNotificationsList = function() {
         id: `veh_${v.id}_${idx}`,
         level: a.level,
         group: grp,
+        unitName: String(v.unitName || '').trim(),
         title: `${v.plateNumber} • ${v.name || ''} (${ev.meta.label})`,
         subtitle: v.driverName ? `Phụ trách: ${v.driverName}` : 'Chưa gán tài xế',
         message: a.text,
@@ -19447,11 +19448,13 @@ window.buildFleetNotificationsList = function() {
     const dev = window.evaluateDriverAlerts(d);
     const assignedVehs = (window.fleetVehicles || []).filter(v => !v.isDeleted && (v.driverId === d.id || (v.driverName && v.driverName.trim().toLowerCase() === String(d.fullName || '').trim().toLowerCase())));
     const vehHint = assignedVehs.length > 0 ? `Lái xe: ${assignedVehs.map(x => x.plateNumber).join(', ')}` : (d.phone ? `SĐT: ${d.phone}` : 'Tài xế công ty');
+    const drvUnit = String(d.unitName || assignedVehs[0]?.unitName || '').trim();
     dev.alerts.forEach((a, idx) => {
       items.push({
         id: `drv_${d.id}_${idx}`,
         level: a.level,
         group: 'driver',
+        unitName: drvUnit,
         title: `Tài xế: ${d.fullName}${d.employeeCode ? ` (${d.employeeCode})` : ''}`,
         subtitle: vehHint,
         message: a.text,
@@ -19464,8 +19467,6 @@ window.buildFleetNotificationsList = function() {
   items.sort((a, b) => ({ danger: 0, warning: 1 }[a.level] ?? 2) - ({ danger: 0, warning: 1 }[b.level] ?? 2));
   return items;
 };
-
-// Tự động đồng bộ Header, số đếm Sub-tab, Chuông & Banner mỗi khi lưu/xóa dữ liệu
 // Tự động đồng bộ Header, số đếm Sub-tab, Chuông & Banner (không tính lặp 2 lần)
 window.syncFleetHeaderChrome = function(precomputedNotifs = null) {
   const notifs = Array.isArray(precomputedNotifs) ? precomputedNotifs : window.buildFleetNotificationsList();
@@ -19648,10 +19649,24 @@ window.changeFleetLogsWindow = async function(daysVal) {
 };
 
 // MODAL TRUNG TÂM THÔNG BÁO (CÓ NHÓM NHẮC NHẬP KM/GIỜ RIÊNG)
-window.openFleetNotificationsModal = function(filterGroup = null) {
-  if (filterGroup) window._notifFilterGroup = filterGroup;
+window._notifFilterUnit = 'all';
+
+window.openFleetNotificationsModal = function(filterGroup = null, filterUnit = null) {
+  if (filterGroup !== null && filterGroup !== undefined) window._notifFilterGroup = filterGroup;
+  if (filterUnit !== null && filterUnit !== undefined) window._notifFilterUnit = filterUnit || 'all';
   const grp = window._notifFilterGroup || 'all';
-  const allNotifs = window.buildFleetNotificationsList();
+  const unitsSet = new Set(window.getFleetUnitsList(false));
+  (window.fleetDrivers || []).forEach(d => { if (d && !d.isDeleted && d.unitName) unitsSet.add(String(d.unitName).trim()); });
+  const unitsList = Array.from(unitsSet).sort((a, b) => a.localeCompare(b, 'vi'));
+
+  let fUnit = window._notifFilterUnit || 'all';
+  if (fUnit !== 'all' && fUnit !== '__none__' && !unitsSet.has(fUnit)) {
+    fUnit = 'all';
+    window._notifFilterUnit = 'all';
+  }
+  const matchUnit = (u) => fUnit === 'all' || (fUnit === '__none__' ? !u : u === fUnit);
+
+  const allNotifs = window.buildFleetNotificationsList().filter(n => matchUnit(n.unitName));
   const cntDanger = allNotifs.filter(n => n.level === 'danger').length;
   const cntWarn = allNotifs.filter(n => n.level === 'warning').length;
   const cntMeter = allNotifs.filter(n => n.group === 'meter').length;
@@ -19661,31 +19676,33 @@ window.openFleetNotificationsModal = function(filterGroup = null) {
 
   let scheduleItems = [];
   if (grp === 'schedule') {
-    const pushDue = (group, title, sub, docLabel, dueDate, actionFn) => {
-      if (!dueDate) return;
+    const pushDue = (group, unitName, title, sub, docLabel, dueDate, actionFn) => {
+      if (!dueDate || !matchUnit(unitName)) return;
       const days = window.parseFleetDaysLeft(dueDate);
-      if (days !== null) scheduleItems.push({ group, title, sub, docLabel, dueDate, days, actionFn });
+      if (days !== null) scheduleItems.push({ group, unitName, title, sub, docLabel, dueDate, days, actionFn });
     };
     (window.fleetVehicles || []).forEach(v => {
       if (!v || v.isDeleted || v.status === 'inactive') return;
+      const u = String(v.unitName || '').trim();
       const ev = window.evaluateVehicleAlerts(v);
       const actPaper = `closeDynamicModal(); openFleetCheckModal('${window.escJsStr(v.id)}', null, 'Gia hạn Đăng kiểm / Bảo hiểm')`;
       const actMaint = `closeDynamicModal(); openFleetCheckModal('${window.escJsStr(v.id)}', null, '${v.type === 'forklift' ? 'Châm nước cất / Kiểm tra bình' : 'Bảo dưỡng định kỳ'}')`;
       const actMeter = `closeDynamicModal(); openBulkMeterModal('${window.escJsStr(v.id)}')`;
       const sub = `${ev.meta.label} • ${v.name || ''} • ${v.driverName || 'Chưa gán TX'}`;
-      pushDue('vehicle', v.plateNumber, sub, v.type === 'forklift' ? 'Kiểm định AT' : 'Đăng kiểm xe', v.inspectionExpiry, actPaper);
-      pushDue('vehicle', v.plateNumber, sub, 'Bảo hiểm xe', v.insuranceExpiry, actPaper);
-      if (ev.meta.hasRoadFee) pushDue('vehicle', v.plateNumber, sub, v.type === 'car' ? 'Phí bảo trì ĐB' : 'Phí ĐB / Phù hiệu', v.roadFeeExpiry, actPaper);
-      pushDue('vehicle', v.plateNumber, sub, v.type === 'forklift' ? 'Châm nước cất / Bảo trì' : 'Bảo trì định kỳ', v.nextMaintDate, actMaint);
-      if (ev.nextMeterDueDate) pushDue('meter', v.plateNumber, sub, `Nhập ${v.type === 'forklift' ? 'Giờ máy' : 'KM (ODO)'} (chu kỳ ${ev.meterReminderDays}ng)`, ev.nextMeterDueDate, actMeter);
+      pushDue('vehicle', u, v.plateNumber, sub, v.type === 'forklift' ? 'Kiểm định AT' : 'Đăng kiểm xe', v.inspectionExpiry, actPaper);
+      pushDue('vehicle', u, v.plateNumber, sub, 'Bảo hiểm xe', v.insuranceExpiry, actPaper);
+      if (ev.meta.hasRoadFee) pushDue('vehicle', u, v.plateNumber, sub, v.type === 'car' ? 'Phí bảo trì ĐB' : 'Phí ĐB / Phù hiệu', v.roadFeeExpiry, actPaper);
+      pushDue('vehicle', u, v.plateNumber, sub, v.type === 'forklift' ? 'Châm nước cất / Bảo trì' : 'Bảo trì định kỳ', v.nextMaintDate, actMaint);
+      if (ev.nextMeterDueDate) pushDue('meter', u, v.plateNumber, sub, `Nhập ${v.type === 'forklift' ? 'Giờ máy' : 'KM (ODO)'} (chu kỳ ${ev.meterReminderDays}ng)`, ev.nextMeterDueDate, actMeter);
     });
     (window.fleetDrivers || []).forEach(d => {
       if (!d || d.isDeleted || d.status === 'inactive') return;
+      const u = String(d.unitName || '').trim();
       const act = `closeDynamicModal(); openDriverFormModal('${window.escJsStr(d.id)}')`;
       const sub = `${d.phone || 'Chưa có SĐT'}${d.licenseClass ? ` • Hạng ${d.licenseClass}` : ''}`;
-      pushDue('driver', `TX: ${d.fullName}`, sub, `GPLX${d.licenseNumber ? ` (${d.licenseNumber})` : ''}`, d.licenseExpiry, act);
-      pushDue('driver', `TX: ${d.fullName}`, sub, 'Chứng chỉ xe nâng', d.forkliftCertExpiry, act);
-      pushDue('driver', `TX: ${d.fullName}`, sub, 'Khám sức khỏe ĐK', d.healthCheckNextDate, act);
+      pushDue('driver', u, `TX: ${d.fullName}`, sub, `GPLX${d.licenseNumber ? ` (${d.licenseNumber})` : ''}`, d.licenseExpiry, act);
+      pushDue('driver', u, `TX: ${d.fullName}`, sub, 'Chứng chỉ xe nâng', d.forkliftCertExpiry, act);
+      pushDue('driver', u, `TX: ${d.fullName}`, sub, 'Khám sức khỏe ĐK', d.healthCheckNextDate, act);
     });
     scheduleItems.sort((a, b) => a.days - b.days);
   }
@@ -19706,6 +19723,7 @@ window.openFleetNotificationsModal = function(filterGroup = null) {
             <div style="flex:1; min-width:0;">
               <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
                 <span style="background:${bg}; color:${col}; padding:2px 8px; border-radius:999px; font-size:10.5px; font-weight:900;">${badgeTxt}</span>
+                ${window.getFleetUnitBadgeHtml(x.unitName)}
                 <b style="font-size:13.5px; color:var(--text-main);">${window.escHtml(x.title)}</b>
               </div>
               <div style="font-size:12.5px; font-weight:800; color:var(--primary); margin-top:3px;">${window.escHtml(x.docLabel)} • Hạn: <b>${formatDateDDMMYYYY(x.dueDate)}</b></div>
@@ -19724,6 +19742,7 @@ window.openFleetNotificationsModal = function(filterGroup = null) {
             <div style="flex:1; min-width:0;">
               <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
                 <span style="background:${bg}; color:${col}; padding:2px 7px; border-radius:6px; font-size:10.5px; font-weight:900;"><i class="fa-solid ${icon}"></i> ${isDanger ? 'KHẨN CẤP' : 'SẮP HẠN'}</span>
+                ${window.getFleetUnitBadgeHtml(n.unitName)}
                 <b style="font-size:13.5px; color:var(--text-main);">${window.escHtml(n.title)}</b>
               </div>
               <div style="font-size:12.5px; font-weight:800; color:${col}; margin-top:4px;">${window.escHtml(n.message)}</div>
@@ -19736,7 +19755,7 @@ window.openFleetNotificationsModal = function(filterGroup = null) {
   mc.innerHTML = `
     <div class="modal" style="display:flex; z-index:999999;" onclick="if(event.target===this) closeDynamicModal()">
       <div class="modal-content fullscreen-modal" style="max-width:660px; padding:16px !important;">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; border-bottom:1px solid var(--card-border); padding-bottom:10px; flex-shrink:0;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; border-bottom:1px solid var(--card-border); padding-bottom:10px; flex-shrink:0; gap:8px; flex-wrap:wrap;">
           <div>
             <h3 style="font-size:16px; font-weight:900; color:var(--text-main); margin:0; display:flex; align-items:center; gap:8px;">
               <i class="fa-solid fa-bell" style="color:${cntDanger > 0 ? '#E11D48' : '#D97706'};"></i> Thông Báo & Lịch Hạn
@@ -19746,7 +19765,16 @@ window.openFleetNotificationsModal = function(filterGroup = null) {
               <span style="color:#E11D48;">● Quá hạn / Lỗi: <b>${cntDanger}</b></span> • <span style="color:#D97706;">● Sắp hạn: <b>${cntWarn}</b></span> <span style="opacity:.75;">(GPLX báo trước 60ng)</span>
             </div>
           </div>
-          <button type="button" class="sales-ghost-btn" onclick="closeDynamicModal()">✖ Đóng</button>
+          <div style="display:flex; align-items:center; gap:6px;">
+            ${unitsList.length > 0 ? `
+              <select onchange="openFleetNotificationsModal(null, this.value)" style="width:auto; min-width:130px; margin:0; padding:5px 8px; font-size:12px; font-weight:800; border-radius:8px; color:var(--primary);">
+                <option value="all" ${fUnit==='all'?'selected':''}>Đơn vị: Tất cả</option>
+                ${unitsList.map(u => `<option value="${window.escHtml(u)}" ${fUnit===u?'selected':''}>${window.escHtml(u)}</option>`).join('')}
+                <option value="__none__" ${fUnit==='__none__'?'selected':''}>Chưa gắn ĐV</option>
+              </select>
+            ` : ''}
+            <button type="button" class="sales-ghost-btn" onclick="closeDynamicModal()">✖ Đóng</button>
+          </div>
         </div>
 
         <div class="fleet-chip-row" style="margin-bottom:10px; flex-shrink:0;">
@@ -19908,11 +19936,14 @@ window.quickCompleteFleetCheck = async function(vehicleId) {
 };
 
 window._bulkMeterTypeFilter = 'all';
-window.filterBulkMeterRows = function(queryVal, typeVal) {
+window._bulkMeterUnitFilter = 'all';
+window.filterBulkMeterRows = function(queryVal, typeVal, unitVal) {
   if (typeVal !== undefined) window._bulkMeterTypeFilter = typeVal;
+  if (unitVal !== undefined) window._bulkMeterUnitFilter = unitVal || 'all';
   const q = removeAccents(String(queryVal !== undefined ? queryVal : (document.getElementById('bulkMeterSearch')?.value || '')).trim().toLowerCase());
   const qCompact = q.replace(/[^a-z0-9]/g, '');
   const fType = window._bulkMeterTypeFilter || 'all';
+  const fUnit = window._bulkMeterUnitFilter || 'all';
 
   document.querySelectorAll('#bulkMeterChipRow [data-bmtype]').forEach(b => {
     b.classList.toggle('active', b.getAttribute('data-bmtype') === fType);
@@ -19921,14 +19952,16 @@ window.filterBulkMeterRows = function(queryVal, typeVal) {
   let visible = 0;
   document.querySelectorAll('.bulk-meter-row').forEach(row => {
     const rType = row.getAttribute('data-type') || 'truck';
+    const rUnit = row.getAttribute('data-unit') || '';
     const rDue = row.getAttribute('data-due') === '1';
     const rMissing = row.getAttribute('data-missing') === '1';
     const rSearch = row.getAttribute('data-search') || '';
     const rCompact = rSearch.replace(/[^a-z0-9]/g, '');
+    const matchUnit = fUnit === 'all' || (fUnit === '__none__' ? !rUnit : rUnit === fUnit);
     const matchType = fType === 'all'
       || (fType === 'due' ? rDue : (fType === 'missing' ? rMissing : rType === fType));
     const matchQ = !q || rSearch.includes(q) || (qCompact.length >= 2 && rCompact.includes(qCompact));
-    const show = matchType && matchQ;
+    const show = matchUnit && matchType && matchQ;
     row.style.display = show ? 'flex' : 'none';
     if (show) visible++;
   });
@@ -20052,8 +20085,8 @@ window.openBulkMeterModal = function(focusVehicleId = '', initialFilter = 'all')
   const list = (window.fleetVehicles || []).filter(v => !v.isDeleted && v.status !== 'inactive');
   if (list.length === 0) return alert("Chưa có xe nào đang hoạt động.");
   window._bulkMeterTypeFilter = initialFilter || 'all';
+  window._bulkMeterUnitFilter = focusVehicleId ? 'all' : (window._fleetFilterUnit || 'all');
 
-  // Thứ tự ưu tiên: Xe được chọn -> Quá hạn nhập -> Sắp đến hạn -> Chưa khởi tạo KM -> Bình thường
   const ranked = list.map(v => {
     const ev = window.evaluateVehicleAlerts(v);
     const meterAlert = ev.alerts.find(a => a.kind === 'meter');
@@ -20072,8 +20105,11 @@ window.openBulkMeterModal = function(focusVehicleId = '', initialFilter = 'all')
     return String(a.v.plateNumber || '').localeCompare(String(b.v.plateNumber || ''), 'vi');
   });
 
+  const unitsList = window.getFleetUnitsList(false);
+  const noUnitCnt = list.filter(x => !String(x.unitName || '').trim()).length;
   const dueCount = ranked.filter(x => x.isDue).length;
   const missingCount = ranked.filter(x => x.isMissing).length;
+
   const rows = ranked.map(({ v, ev, meterAlert, isDue, isDanger, isMissing }) => {
     const unit = ev.unit;
     const curM = Number(v.currentMeter || 0);
@@ -20084,20 +20120,22 @@ window.openBulkMeterModal = function(focusVehicleId = '', initialFilter = 'all')
       : (isMissing
         ? `<span style="background:rgba(2,132,199,0.1); color:#0369A1; padding:1px 6px; border-radius:5px; font-size:10.5px; font-weight:800;">Chưa khởi tạo ${v.type === 'forklift' ? 'giờ' : 'KM'} (chu kỳ ${ev.meterReminderDays}ng)</span>`
         : (ev.meterReminderDays > 0
-         ? `<span style="color:var(--text-muted); font-size:10.5px;">Chu kỳ ${ev.meterReminderDays}ng${ev.lastMeterUpdatedDate ? ` • Nhập cuối: ${formatDateDDMMYYYY(ev.lastMeterUpdatedDate)}${v.lastMeterUpdatedByName ? ` (${window.escHtml(v.lastMeterUpdatedByName)})` : ''}` : ''}</span>`
+          ? `<span style="color:var(--text-muted); font-size:10.5px;">Chu kỳ ${ev.meterReminderDays}ng${ev.lastMeterUpdatedDate ? ` • Nhập cuối: ${formatDateDDMMYYYY(ev.lastMeterUpdatedDate)}${v.lastMeterUpdatedByName ? ` (${window.escHtml(v.lastMeterUpdatedByName)})` : ''}` : ''}</span>`
           : `<span style="color:var(--text-muted); font-size:10.5px;">Tắt nhắc định kỳ</span>`));
     const hint = isInit
       ? `<span style="color:#2563EB;font-weight:800;"> • Nhập lần đầu</span>`
       : ((ev.remainMeter !== null && ev.remainMeter <= 0) ? `<span style="color:#E11D48;font-weight:800;"> • Quá hạn BD lớn</span>` : '');
     const vTypeKey = ev.meta.key;
-    const searchAttr = window.escHtml(removeAccents(`${v.plateNumber || ''} ${v.name || ''} ${v.driverName || ''} ${ev.meta.label}`).toLowerCase());
+    const vUnitClean = String(v.unitName || '').trim();
+    const searchAttr = window.escHtml(removeAccents(`${v.plateNumber || ''} ${vUnitClean} ${v.name || ''} ${v.driverName || ''} ${ev.meta.label}`).toLowerCase());
     const allowConfirmSame = isDue || (isMissing && curM > 0);
 
     return `
-      <div id="bulkRow_${v.id}" class="bulk-meter-row" data-type="${vTypeKey}" data-due="${isDue ? '1' : '0'}" data-missing="${isMissing ? '1' : '0'}" data-search="${searchAttr}" style="display:flex;gap:8px;align-items:center;padding:9px 6px;border-bottom:1px solid var(--card-border);${isFocused ? 'background:rgba(37,99,235,0.08);border-radius:10px;border:1px solid rgba(37,99,235,0.35);' : ''}">
+      <div id="bulkRow_${v.id}" class="bulk-meter-row" data-type="${vTypeKey}" data-unit="${window.escHtml(vUnitClean)}" data-due="${isDue ? '1' : '0'}" data-missing="${isMissing ? '1' : '0'}" data-search="${searchAttr}" style="display:flex;gap:8px;align-items:center;padding:9px 6px;border-bottom:1px solid var(--card-border);${isFocused ? 'background:rgba(37,99,235,0.08);border-radius:10px;border:1px solid rgba(37,99,235,0.35);' : ''}">
         <div style="flex:1;min-width:0;">
           <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
             <span style="background:${ev.meta.bg};color:${ev.meta.color};padding:1px 6px;border-radius:5px;font-size:10px;font-weight:900;">${ev.meta.shortLabel}</span>
+            ${window.getFleetUnitBadgeHtml(vUnitClean)}
             <b>${window.escHtml(v.plateNumber)}</b>
             <span style="color:var(--text-muted);font-size:11.5px;">${window.escHtml(v.name || '')}</span>
           </div>
@@ -20125,7 +20163,16 @@ window.openBulkMeterModal = function(focusVehicleId = '', initialFilter = 'all')
         </div>
 
         <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:8px;flex-shrink:0;">
-          <input type="text" id="bulkMeterSearch" placeholder="🔍 Tìm nhanh biển số, tên xe, loại xe, tài xế..." oninput="filterBulkMeterRows(this.value)" autocomplete="off" style="margin:0;padding:8px 11px;font-size:13px;font-weight:600;border-radius:8px;height:35px;">
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <input type="text" id="bulkMeterSearch" placeholder="🔍 Tìm biển số, đơn vị, tên xe, tài xế..." oninput="filterBulkMeterRows(this.value)" autocomplete="off" style="flex:1 1 200px; margin:0; padding:8px 11px; font-size:13px; font-weight:600; border-radius:8px; height:36px;">
+            ${unitsList.length > 0 ? `
+              <select id="bulkMeterUnitSelect" onchange="filterBulkMeterRows(undefined, undefined, this.value)" style="width:auto; min-width:136px; margin:0; padding:0 8px; height:36px; font-size:12px; font-weight:800; border-radius:8px; color:var(--primary);">
+                <option value="all" ${window._bulkMeterUnitFilter==='all'?'selected':''}>Đơn vị: Tất cả</option>
+                ${unitsList.map(u => `<option value="${window.escHtml(u)}" ${window._bulkMeterUnitFilter===u?'selected':''}>${window.escHtml(u)}</option>`).join('')}
+                ${noUnitCnt > 0 ? `<option value="__none__" ${window._bulkMeterUnitFilter==='__none__'?'selected':''}>Chưa gắn ĐV (${noUnitCnt})</option>` : ''}
+              </select>
+            ` : ''}
+          </div>
           <div id="bulkMeterChipRow" class="fleet-chip-row">
             <button type="button" class="fleet-chip active" data-bmtype="all" onclick="filterBulkMeterRows(undefined, 'all')">Tất cả (${list.length})</button>
             ${dueCount > 0 ? `<button type="button" class="fleet-chip" data-bmtype="due" style="border-color:#E11D48;color:#E11D48;" onclick="filterBulkMeterRows(undefined, 'due')">🔔 Đến hạn nhập (${dueCount})</button>` : ''}
@@ -20150,8 +20197,8 @@ window.openBulkMeterModal = function(focusVehicleId = '', initialFilter = 'all')
   `;
   mc.classList.remove('hidden');
 
-  if (initialFilter && initialFilter !== 'all') {
-    window.filterBulkMeterRows('', initialFilter);
+  if (window._bulkMeterTypeFilter !== 'all' || window._bulkMeterUnitFilter !== 'all') {
+    window.filterBulkMeterRows('', window._bulkMeterTypeFilter, window._bulkMeterUnitFilter);
   }
   if (focusVehicleId) {
     setTimeout(() => {
@@ -21048,6 +21095,8 @@ window.clearFleetDriverSearch = function() {
 // =========================================================================
 // SUB-TAB 3: QUẢN LÝ TÀI XẾ & GPLX (TÁCH KHUNG INPUT CHỐNG CÀ GIẬT)
 // =========================================================================
+window._driverFilterUnit = 'all';
+
 window.renderFleetDriversSubTab = function() {
   const body = document.getElementById('fleetSubTabBody');
   if (!body) return;
@@ -21057,11 +21106,12 @@ window.renderFleetDriversSubTab = function() {
     <div id="fleetDrvStatStrip" class="fleet-stat-strip"></div>
 
     <div class="fleet-toolbar">
-      <div style="display:flex; gap:6px; align-items:center;">
-        <div style="position:relative; flex:1; display:flex; align-items:center;">
-          <input type="text" id="fleetDriverSearchInput" placeholder="🔍 Tìm tên tài xế, số GPLX, hạng bằng, SĐT, biển số..." value="${window.escHtml(window._driverSearchKey || '')}" oninput="debounceFleetDriverSearch(this.value)" onkeydown="if(event.key==='Escape') clearFleetDriverSearch();" autocomplete="off" style="margin:0; padding:8px 32px 8px 11px; font-size:13.5px; font-weight:600; border-radius:8px; height:36px;">
+      <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+        <div style="position:relative; flex:1 1 200px; min-width:0; display:flex; align-items:center;">
+          <input type="text" id="fleetDriverSearchInput" placeholder="🔍 Tìm tên tài xế, đơn vị, số GPLX, SĐT, biển số..." value="${window.escHtml(window._driverSearchKey || '')}" oninput="debounceFleetDriverSearch(this.value)" onkeydown="if(event.key==='Escape') clearFleetDriverSearch();" autocomplete="off" style="margin:0; padding:8px 32px 8px 11px; font-size:13.5px; font-weight:600; border-radius:8px; height:36px;">
           <button type="button" id="fleetDriverSearchClearBtn" onclick="clearFleetDriverSearch()" style="position:absolute; right:8px; background:none; border:none; font-size:14px; color:var(--text-muted); cursor:pointer; display:${window._driverSearchKey ? 'inline-flex' : 'none'}; align-items:center; justify-content:center; padding:4px;" title="Xóa tìm kiếm">✖</button>
         </div>
+        <select id="fleetDriverUnitSelect" onchange="window._driverFilterUnit=this.value; updateFleetDriversListOnly();" style="width:auto; min-width:136px; margin:0; padding:0 8px; height:36px; font-size:12px; font-weight:800; border-radius:8px; color:var(--primary);"></select>
         ${isHighLevel ? `<button type="button" class="btn btn-green btn-sm" onclick="openDriverFormModal()" style="height:36px; padding:0 12px; font-weight:800;"><i class="fa-solid fa-user-plus"></i> Thêm Tài Xế</button>` : ''}
       </div>
       <div id="fleetDrvChipRow" class="fleet-chip-row">
@@ -21090,13 +21140,43 @@ window.updateFleetDriversListOnly = function() {
   const fType = window._driverFilterType || 'all';
   const fAlert = window._driverFilterAlert || 'all';
 
+  const unitsSet = new Set(window.getFleetUnitsList(false));
+  const drvUnitCounts = new Map();
+  let noUnitCnt = 0;
+  (window.fleetDrivers || []).forEach(d => {
+    if (!d || d.isDeleted) return;
+    const u = String(d.unitName || '').trim();
+    if (!u) noUnitCnt++;
+    else { unitsSet.add(u); drvUnitCounts.set(u, (drvUnitCounts.get(u) || 0) + 1); }
+  });
+  const unitsList = Array.from(unitsSet).sort((a, b) => a.localeCompare(b, 'vi'));
+
+  let fUnit = window._driverFilterUnit || 'all';
+  if (fUnit !== 'all' && fUnit !== '__none__' && !unitsSet.has(fUnit)) {
+    fUnit = 'all';
+    window._driverFilterUnit = 'all';
+  }
+  const uSel = document.getElementById('fleetDriverUnitSelect');
+  if (uSel) {
+    uSel.innerHTML = `<option value="all">Đơn vị: Tất cả (${(window.fleetDrivers || []).length})</option>`
+      + unitsList.map(u => `<option value="${window.escHtml(u)}">${window.escHtml(u)} (${drvUnitCounts.get(u) || 0})</option>`).join('')
+      + (noUnitCnt > 0 && unitsList.length > 0 ? `<option value="__none__">Chưa gắn ĐV (${noUnitCnt})</option>` : '');
+    uSel.value = fUnit;
+  }
+
   const chipRow = document.getElementById('fleetDrvChipRow');
   if (chipRow) {
     chipRow.querySelectorAll('[data-dtype]').forEach(b => b.classList.toggle('active', b.getAttribute('data-dtype') === fType));
   }
 
   let cntAll = 0, cntDanger = 0, cntWarn = 0, cntOk = 0;
-  const evaluatedDrivers = (window.fleetDrivers || []).map(d => {
+  const evaluatedDrivers = (window.fleetDrivers || []).filter(d => {
+    if (!d || d.isDeleted) return false;
+    const u = String(d.unitName || '').trim();
+    if (fUnit === '__none__') return !u;
+    if (fUnit !== 'all') return u === fUnit;
+    return true;
+  }).map(d => {
     const dev = window.evaluateDriverAlerts(d);
     const assignedVehs = (window.fleetVehicles || []).filter(v => !v.isDeleted && (v.driverId === d.id || (v.driverName && v.driverName.trim().toLowerCase() === String(d.fullName || '').trim().toLowerCase())));
     cntAll++;
@@ -21127,7 +21207,7 @@ window.updateFleetDriversListOnly = function() {
     }
     if (rawQuery) {
       const platesStr = assignedVehs.map(x => x.plateNumber).join(' ');
-      const fullTxt = `${d.fullName || ''} ${d.employeeCode || ''} ${d.phone || ''} ${d.licenseNumber || ''} hang ${d.licenseClass || ''} ${d.cccd || ''} ${platesStr}`;
+      const fullTxt = `${d.fullName || ''} ${d.unitName || ''} ${d.employeeCode || ''} ${d.phone || ''} ${d.licenseNumber || ''} hang ${d.licenseClass || ''} ${d.cccd || ''} ${platesStr}`;
       const res = window.matchFleetSmartSearch(rawQuery, d.licenseNumber || d.phone || d.employeeCode, fullTxt);
       if (!res.matched) return;
       item._score = res.score;
@@ -21159,6 +21239,7 @@ window.updateFleetDriversListOnly = function() {
         <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
           <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
             ${d.licenseClass ? `<span style="background:rgba(37,99,235,0.12); color:#1D4ED8; padding:2px 8px; border-radius:6px; font-size:11.5px; font-weight:900;">Hạng ${window.escHtml(d.licenseClass)}</span>` : ''}
+            ${window.getFleetUnitBadgeHtml(d.unitName)}
             <span style="font-size:11.5px; font-weight:700; color:var(--text-muted);">${typeLabel}</span>
           </div>
           ${statusBadge}
@@ -21189,7 +21270,7 @@ window.updateFleetDriversListOnly = function() {
           ${isHighLevel ? `<button type="button" class="sales-cta-btn primary" onclick="openDriverFormModal('${safeId}')"><i class="fa-solid fa-pen"></i> Cập nhật / Gia hạn</button><button type="button" class="sales-ghost-btn" onclick="deleteDriverItem('${safeId}')" style="color:#E11D48;"><i class="fa-solid fa-trash"></i></button>` : ''}
         </div>
       </div>`;
-  }).join('') : `<div style="grid-column:1 / -1; text-align:center; padding:32px 16px; background:var(--card-bg); border:1px dashed var(--card-border); border-radius:14px; color:var(--text-muted); font-weight:700;">${rawQuery ? `Không tìm thấy tài xế khớp "${window.escHtml(rawQuery)}".` : `Chưa có hồ sơ tài xế nào. ${isHighLevel ? 'Bấm <b>"Thêm Tài Xế"</b> ở trên để nhập hồ sơ & GPLX.' : ''}`}</div>`;
+  }).join('') : `<div style="grid-column:1 / -1; text-align:center; padding:32px 16px; background:var(--card-bg); border:1px dashed var(--card-border); border-radius:14px; color:var(--text-muted); font-weight:700;">${rawQuery ? `Không tìm thấy tài xế khớp "${window.escHtml(rawQuery)}".` : `Không có hồ sơ tài xế nào trong mục lọc này.`}</div>`;
 };
 
 window.openDriverFormModal = function(driverId = null) {
@@ -21211,6 +21292,16 @@ window.openDriverFormModal = function(driverId = null) {
           <div class="fleet-form-grid fleet-form-grid-2">
             <div><label style="font-size:12px; font-weight:800; color:var(--text-muted);">Họ và tên tài xế *</label><input type="text" id="fdName" required value="${window.escHtml(d?.fullName || '')}" placeholder="VD: Nguyễn Văn A" style="margin:4px 0 0; padding:10px; font-size:14px; font-weight:800;"></div>
             <div><label style="font-size:12px; font-weight:800; color:var(--text-muted);">Số điện thoại *</label><input type="tel" id="fdPhone" required value="${window.escHtml(d?.phone || '')}" placeholder="09xx..." style="margin:4px 0 0; padding:10px; font-size:14px; font-weight:700;"></div>
+          </div>
+          <div>
+            <label style="font-size:12px; font-weight:800; color:var(--primary);"><i class="fa-solid fa-building"></i> Đơn vị / Chi nhánh công tác</label>
+            <input type="text" id="fdUnitName" list="fleetDriverUnitDatalist" value="${window.escHtml(d?.unitName || '')}" placeholder="Nhập tên đơn vị (VD: Đại Đông, Đông Doanh...)" autocomplete="off" style="margin:4px 0 0; padding:10px; font-size:13.5px; font-weight:800;">
+            <datalist id="fleetDriverUnitDatalist">
+              ${window.getFleetUnitsList(true).map(u => `<option value="${window.escHtml(u)}"></option>`).join('')}
+            </datalist>
+            <div style="display:flex; gap:5px; flex-wrap:wrap; margin-top:5px;">
+              ${window.getFleetUnitsList(true).map(u => `<button type="button" class="sales-ghost-btn" onclick="const i=document.getElementById('fdUnitName'); if(i) i.value='${window.escJsStr(u)}';" style="padding:2px 8px; font-size:11px; font-weight:800;">${window.escHtml(u)}</button>`).join('')}
+            </div>
           </div>
           <div class="fleet-form-grid fleet-form-grid-3">
             <div><label style="font-size:11.5px; font-weight:800; color:var(--text-muted);">Mã NV</label><input type="text" id="fdEmpCode" value="${window.escHtml(d?.employeeCode || '')}" placeholder="TX-01" style="margin:4px 0 0; padding:9px; font-size:13px; font-weight:700;"></div>
@@ -21341,6 +21432,7 @@ window.saveDriverForm = async function(e, existingId = '') {
     ...(existingDrv || {}), id: dId, fullName,
     phone: document.getElementById('fdPhone').value.trim(),
     employeeCode: document.getElementById('fdEmpCode').value.trim().toUpperCase(),
+    unitName: (document.getElementById('fdUnitName')?.value || '').trim(),
     driverType: document.getElementById('fdType').value,
     status: document.getElementById('fdStatus').value,
     cccd: document.getElementById('fdCccd').value.trim(),
@@ -21363,7 +21455,7 @@ window.saveDriverForm = async function(e, existingId = '') {
   let auditDiff = [], auditReason = '';
   if (existingDrv) {
     auditDiff = window.computeFleetAuditDiff(existingDrv, payload, [
-      'fullName','phone','employeeCode','driverType','status','cccd',
+      'fullName','unitName','phone','employeeCode','driverType','status','cccd',
       'licenseNumber','licenseClass','licenseIssueDate','licenseExpiry',
       'forkliftCertNumber','forkliftCertExpiry','healthCheckNextDate','notes'
     ]);
@@ -22073,7 +22165,7 @@ window.openVehicleFormModal = function(vehicleId = null) {
           </div>
           <div>
             <label style="font-size:12px; font-weight:800; color:var(--primary);"><i class="fa-solid fa-building"></i> Đơn vị / Chi nhánh quản lý</label>
-            <input type="text" id="fvUnitName" list="fleetUnitDatalist" value="${window.escHtml(v?.unitName || '')}" placeholder="Nhập tên đơn vị (placeholder="Nhập tên đơn vị (VD: Đại Đông, Đông Doanh...)" autocomplete="off" style="margin:4px 0 0; padding:10px; font-size:13.5px; font-weight:800;">
+            <input type="text" id="fvUnitName" list="fleetUnitDatalist" value="${window.escHtml(v?.unitName || '')}" placeholder="Nhập tên đơn vị (VD: Đại Đông, Đông Doanh...)" autocomplete="off" style="margin:4px 0 0; padding:10px; font-size:13.5px; font-weight:800;">
             <datalist id="fleetUnitDatalist">
               ${window.getFleetUnitsList(true).map(u => `<option value="${window.escHtml(u)}"></option>`).join('')}
             </datalist>
@@ -25470,6 +25562,7 @@ window.exportFleetExcel = function() {
   const sheetDrivers = (window.fleetDrivers || []).map(d => {
     const dev = window.evaluateDriverAlerts(d);
     return {
+      "Đơn Vị": d.unitName || '',
       "Mã NV": d.employeeCode || '',
       "Họ Và Tên": d.fullName || '',
       "SĐT": d.phone || '',
@@ -25617,6 +25710,7 @@ window.downloadFleetImportTemplate = function() {
   ];
   const sampleDrivers = [
     {
+      "Đơn Vị": "Đại Đông",
       "Mã NV": "TX-01", "Họ Và Tên": "Nguyễn Văn A", "SĐT": "0901234567", "CCCD": "070090001234",
       "Vị Trí": "Tài xế Xe Tải", "Số GPLX": "700190012345", "Hạng GPLX": "C",
       "Ngày Cấp": "10/05/2023", "Hết Hạn GPLX": "10/05/2028", "Hạn CC Xe Nâng": "", "Hạn Khám SK": "10/05/2027"
@@ -25799,6 +25893,7 @@ window.handleFleetImportExcelFile = function(event) {
             fullName,
             phone: phone || oldD?.phone || '',
             employeeCode: empCode || oldD?.employeeCode || '',
+            unitName: String(pickCol(r, ['donvi', 'donviquanly', 'chinhanh', 'congty', 'unitname'])).trim() || oldD?.unitName || '',
             cccd: cccd || oldD?.cccd || '',
             driverType,
             status: oldD?.status || 'active',
