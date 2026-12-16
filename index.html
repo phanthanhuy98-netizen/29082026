@@ -1367,6 +1367,29 @@ html.dms-dark .fleet-list-row:hover{border-color:rgba(148,163,184,.45);box-shado
 @media(min-width:641px){
   .fleet-more-sheet{left:auto;right:16px;bottom:auto;top:64px;width:270px;border-radius:14px;padding:10px;box-shadow:0 14px 36px rgba(15,23,42,.22)}
 }
+  /* Nút chọn / chụp ảnh tương thích 100% iPhone & Android/Vivo đời cũ */
+.dms-file-btn {
+  position: relative !important;
+  overflow: hidden !important;
+  cursor: pointer !important;
+}
+.dms-file-btn > input[type="file"] {
+  position: absolute !important;
+  top: 0 !important;
+  right: 0 !important;
+  bottom: 0 !important;
+  left: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  opacity: 0 !important;
+  display: block !important;
+  cursor: pointer !important;
+  font-size: 16px !important;
+  z-index: 2 !important;
+}
 </style>
 </head>
 <body>
@@ -5671,9 +5694,10 @@ window.filterTabProducts = function(val) {
 
         ${canEditImg ? `
           <div style="display:flex; gap:6px; justify-content:flex-end; border-top:1px dashed var(--card-border); padding-top:8px;">
-            <button type="button" class="sales-ghost-btn" onclick="triggerUploadProductImage('${p.code}')" style="color:var(--primary);">
+            <span class="sales-ghost-btn dms-file-btn" style="color:var(--primary);">
               <i class="fa-solid fa-camera"></i> ${prodImg ? 'Đổi ảnh' : 'Gắn ảnh SP'}
-            </button>
+              <input type="file" accept="image/*" onchange="handleProductImageFilePick(event, '${window.escJsStr(p.code)}')">
+            </span>
             ${prodImg ? `
               <button type="button" class="sales-ghost-btn" onclick="deleteProductImage('${p.code}')" style="color:var(--rose); border-color:rgba(225,29,72,0.28);">
                 <i class="fa-solid fa-trash"></i> Xóa ảnh
@@ -18611,17 +18635,18 @@ window.productImagesMap = new Map();
 // Hàm nén & mã hóa ảnh sang chuỗi Base64 siêu nhẹ (tự đóng dấu Watermark nếu có)
 window.compressImageToBase64 = function(file, maxDimension = 360, quality = 0.65, watermarkText = '') {
   return new Promise((resolve, reject) => {
-    if (!file || !file.type.startsWith('image/')) {
+    if (!file) return reject(new Error("Không tìm thấy tệp ảnh!"));
+    const fType = String(file.type || '').toLowerCase();
+    const fName = String(file.name || '').toLowerCase();
+    const isLikelyImg = !fType || fType.startsWith('image/') || fType === 'application/octet-stream' || /\.(jpe?g|png|webp|gif|bmp|heic|heif)$/i.test(fName);
+    if (!isLikelyImg) {
       return reject(new Error("Vui lòng chọn đúng định dạng tệp hình ảnh!"));
     }
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error("Không đọc được tệp ảnh."));
-    reader.onload = (ev) => {
-      const img = new Image();
-      img.onerror = () => reject(new Error("Tệp ảnh bị lỗi hoặc không hỗ trợ."));
-      img.onload = () => {
-        let w = img.width;
-        let h = img.height;
+
+    const processImg = (img, cleanupFn) => {
+      try {
+        let w = img.naturalWidth || img.width || 1;
+        let h = img.naturalHeight || img.height || 1;
         if (w > h && w > maxDimension) {
           h = Math.round((h * maxDimension) / w);
           w = maxDimension;
@@ -18638,13 +18663,11 @@ window.compressImageToBase64 = function(file, maxDimension = 360, quality = 0.65
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
-        // Đóng dấu Watermark Biển số + Ngày giờ ở góc dưới ảnh (chống dùng ảnh cũ đối phó)
         if (watermarkText) {
           const fontSize = Math.max(11, Math.round(canvas.width * 0.028));
           const barH = Math.round(fontSize * 1.9);
           ctx.fillStyle = 'rgba(15, 23, 42, 0.68)';
           ctx.fillRect(0, canvas.height - barH, canvas.width, barH);
-
           ctx.font = `700 ${fontSize}px sans-serif`;
           ctx.fillStyle = '#FDE047';
           ctx.textBaseline = 'middle';
@@ -18652,22 +18675,52 @@ window.compressImageToBase64 = function(file, maxDimension = 360, quality = 0.65
           ctx.fillText(watermarkText, canvas.width - 10, canvas.height - Math.round(barH / 2));
         }
 
-        let dataUrl = canvas.toDataURL('image/webp', quality);
-        if (!dataUrl || !dataUrl.startsWith('data:image/webp')) {
+        let dataUrl = '';
+        try { dataUrl = canvas.toDataURL('image/webp', quality); } catch (e) {}
+        if (!dataUrl || !dataUrl.startsWith('data:image/webp') || dataUrl.length < 100) {
           dataUrl = canvas.toDataURL('image/jpeg', quality);
         }
-
         if (dataUrl.length > 110000) {
           const fallbackMime = dataUrl.startsWith('data:image/webp') ? 'image/webp' : 'image/jpeg';
           dataUrl = canvas.toDataURL(fallbackMime, Math.max(0.42, quality - 0.18));
         }
 
+        const outW = canvas.width, outH = canvas.height;
+        canvas.width = 0; canvas.height = 0;
+        if (cleanupFn) cleanupFn();
+
         const sizeKB = ((dataUrl.length * 3) / 4 / 1024).toFixed(1);
-        resolve({ dataUrl, sizeKB, width: canvas.width, height: canvas.height });
-      };
-      img.src = ev.target.result;
+        resolve({ dataUrl, sizeKB, width: outW, height: outH });
+      } catch (err) {
+        if (cleanupFn) cleanupFn();
+        reject(new Error("Không thể xử lý ảnh trên thiết bị này: " + err.message));
+      }
     };
-    reader.readAsDataURL(file);
+
+    const loadViaFileReader = () => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error("Không đọc được tệp ảnh."));
+      reader.onload = (ev) => {
+        const img = new Image();
+        img.onerror = () => reject(new Error("Tệp ảnh bị lỗi hoặc định dạng không hỗ trợ."));
+        img.onload = () => processImg(img);
+        img.src = ev.target.result;
+      };
+      reader.readAsDataURL(file);
+    };
+
+    if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+      const objUrl = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => processImg(img, () => URL.revokeObjectURL(objUrl));
+      img.onerror = () => {
+        URL.revokeObjectURL(objUrl);
+        loadViaFileReader();
+      };
+      img.src = objUrl;
+    } else {
+      loadViaFileReader();
+    }
   });
 };
 
@@ -18852,75 +18905,121 @@ window.syncProductImagesOptimized = async function(serverMeta = {}, forceCloud =
 };
 
 // Tải lên / đổi ảnh cho sản phẩm (Tự động ăn chung cho cả Thùng / Cây / Gói / Chai cùng mã gốc)
-window.triggerUploadProductImage = function(prodCode) {
+window.handleProductImageFilePick = async function(ev, prodCode) {
+  const inp = ev?.target;
+  const file = inp?.files?.[0];
+  if (!file) return;
   if (!currentUser || (currentUser.role !== 'admin' && currentUser.role !== 'manager')) {
+    if (inp) inp.value = '';
     return alert("⛔ Chỉ Admin hoặc Manager mới có quyền cập nhật ảnh sản phẩm!");
   }
   const cleanCode = String(prodCode || '').trim().toUpperCase();
   const imgKey = window.getProductImageKey(cleanCode);
-  if (!imgKey) return;
+  if (!imgKey) { if (inp) inp.value = ''; return; }
 
-  const fileInput = document.createElement('input');
-  fileInput.type = 'file';
-  fileInput.accept = 'image/*';
-  fileInput.onchange = async (ev) => {
-    const file = ev.target.files[0];
-    if (!file) return;
-    try {
-      const compressed = await window.compressImageToBase64(file, 600, 0.72);
-      const nowIso = new Date().toISOString();
-      const payload = {
-        code: imgKey,
-        sampleCode: cleanCode,
-        thumb: compressed.dataUrl,
-        sizeKB: Number(compressed.sizeKB),
-        isDeleted: false,
-        updatedBy: currentUser.code || '',
-        updatedAt: nowIso
-      };
-      if (typeof window.uploadImageToCloudinary !== 'function') {
-    throw new Error("Không tìm thấy hàm uploadImageToCloudinary!");
-  }
-  const cloudUrl = await window.uploadImageToCloudinary(compressed.dataUrl, 'products');
-  payload.thumb = cloudUrl;
-  payload.storage = 'cloudinary';
-      await setDoc(doc(db, "productImages", imgKey), payload, { merge: true });
-
-      const newVer = Date.now();
-      localStorage.setItem("productImagesVersion", newVer);
-      localStorage.setItem("dms_last_sync_prod_imgs", nowIso);
-      await setDoc(doc(db, "systemMeta", "version"), { productImagesVersion: newVer }, { merge: true });
-
-      window.productImagesMap.set(imgKey, cloudUrl);
-      window._prodImgMapVer++;
-
-      const cached = (await loadProductImagesFromLocalCache())
-        .filter(x => window.getProductImageKey(x.code) !== imgKey);
-      cached.push(payload);
-      await saveProductImagesToLocalCache(cached);
-
-      // Đếm số mã ĐVT (Thùng / Cây / Gói / Chai) được tự động gắn chung ảnh này
-      const prodObj = products.find(p => String(p.code || '').trim().toUpperCase() === cleanCode);
-      const compPrefix = cleanCode.slice(0, 2);
-      const baseName = prodObj ? getNormalizedBaseProdName(prodObj.name) : '';
-      const matchedCodes = products
-        .filter(p => {
-          const pKey = window.getProductImageKey(p.code);
-          if (pKey === imgKey) return true;
-          return baseName && baseName.length >= 6 && String(p.code || '').trim().toUpperCase().slice(0, 2) === compPrefix && getNormalizedBaseProdName(p.name) === baseName;
-        })
-        .map(p => p.code);
-
-      if (typeof window.renderTabProdImgFilterBar === 'function') window.renderTabProdImgFilterBar();
-      if (typeof filterTabProducts === 'function') filterTabProducts();
-      if (typeof playSystemSound === 'function') playSystemSound('success');
-      alert(`✅ Đã lưu ảnh [${imgKey}] (${compressed.sizeKB} KB)!\nTự động áp dụng cho ${matchedCodes.length} mã: ${matchedCodes.join(', ')}`);
-    } catch (err) {
-      alert("⛔ Lỗi lưu ảnh sản phẩm: " + err.message);
+  try {
+    if (typeof window.showToast === 'function') window.showToast(`⏳ Đang nén & tải ảnh [${imgKey}]...`, 'info', 2200);
+    const compressed = await window.compressImageToBase64(file, 600, 0.72);
+    const nowIso = new Date().toISOString();
+    const payload = {
+      code: imgKey,
+      sampleCode: cleanCode,
+      thumb: compressed.dataUrl,
+      sizeKB: Number(compressed.sizeKB),
+      isDeleted: false,
+      updatedBy: currentUser.code || '',
+      updatedAt: nowIso
+    };
+    if (typeof window.uploadImageToCloudinary !== 'function') {
+      throw new Error("Không tìm thấy hàm uploadImageToCloudinary!");
     }
-  };
+    const cloudUrl = await window.uploadImageToCloudinary(compressed.dataUrl, 'products');
+    payload.thumb = cloudUrl;
+    payload.storage = 'cloudinary';
+    await setDoc(doc(db, "productImages", imgKey), payload, { merge: true });
+
+    const newVer = Date.now();
+    localStorage.setItem("productImagesVersion", newVer);
+    localStorage.setItem("dms_last_sync_prod_imgs", nowIso);
+    await setDoc(doc(db, "systemMeta", "version"), { productImagesVersion: newVer }, { merge: true });
+
+    window.productImagesMap.set(imgKey, cloudUrl);
+    window._prodImgMapVer++;
+
+    const cached = (await loadProductImagesFromLocalCache())
+      .filter(x => window.getProductImageKey(x.code) !== imgKey);
+    cached.push(payload);
+    await saveProductImagesToLocalCache(cached);
+
+    const prodObj = products.find(p => String(p.code || '').trim().toUpperCase() === cleanCode);
+    const compPrefix = cleanCode.slice(0, 2);
+    const baseName = prodObj ? getNormalizedBaseProdName(prodObj.name) : '';
+    const matchedCodes = products
+      .filter(p => {
+        const pKey = window.getProductImageKey(p.code);
+        if (pKey === imgKey) return true;
+        return baseName && baseName.length >= 6 && String(p.code || '').trim().toUpperCase().slice(0, 2) === compPrefix && getNormalizedBaseProdName(p.name) === baseName;
+      })
+      .map(p => p.code);
+
+    if (typeof window.renderTabProdImgFilterBar === 'function') window.renderTabProdImgFilterBar();
+    if (typeof filterTabProducts === 'function') filterTabProducts();
+    if (typeof playSystemSound === 'function') playSystemSound('success');
+    alert(`✅ Đã lưu ảnh [${imgKey}] (${compressed.sizeKB} KB)!\nTự động áp dụng cho ${matchedCodes.length} mã: ${matchedCodes.join(', ')}`);
+  } catch (err) {
+    alert("⛔ Lỗi lưu ảnh sản phẩm: " + err.message);
+  } finally {
+    if (inp) inp.value = '';
+  }
+};
+
+window.triggerUploadProductImage = function(prodCode) {
+  if (!currentUser || (currentUser.role !== 'admin' && currentUser.role !== 'manager')) {
+    return alert("⛔ Chỉ Admin hoặc Manager mới có quyền cập nhật ảnh sản phẩm!");
+  }
+  let fileInput = document.getElementById('dmsUniversalSingleImgInput');
+  if (!fileInput) {
+    fileInput = document.createElement('input');
+    fileInput.id = 'dmsUniversalSingleImgInput';
+    fileInput.type = 'file';
+    fileInput.accept = 'image/*';
+    fileInput.style.cssText = 'position:fixed; top:-200px; left:-200px; width:1px; height:1px; opacity:0;';
+    document.body.appendChild(fileInput);
+  }
+  fileInput.value = '';
+  fileInput.onchange = (ev) => window.handleProductImageFilePick(ev, prodCode);
   fileInput.click();
 };
+
+// Tự động nâng cấp toàn bộ nút chụp/chọn ảnh trong các Modal (Đội Xe, GPLX, Bảo trì, Đổ dầu, Bàn giao, Tải ảnh hàng loạt)
+(function initUniversalMobileImagePickerFix() {
+  if (window._dmsImgPickerFixBound) return;
+  window._dmsImgPickerFixBound = true;
+  const isMobileTouch = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
+
+  const patchInputs = (root) => {
+    if (!root || !root.querySelectorAll) return;
+    root.querySelectorAll('input[type="file"][accept*="image"]').forEach(inp => {
+      const parent = inp.parentElement;
+      if (parent && (parent.tagName === 'LABEL' || parent.classList.contains('dms-file-btn'))) {
+        parent.classList.add('dms-file-btn');
+        inp.style.display = '';
+      }
+      if (isMobileTouch && inp.hasAttribute('multiple')) {
+        const onchangeStr = inp.getAttribute('onchange') || '';
+        if (!onchangeStr.includes('handleBulkProductImagesSelect')) {
+          inp.removeAttribute('multiple');
+        }
+      }
+    });
+  };
+
+  const mc = document.getElementById('dynamicModalContainer');
+  if (mc) {
+    patchInputs(mc);
+    new MutationObserver(() => patchInputs(mc)).observe(mc, { childList: true, subtree: true });
+  }
+})();
 
 window.deleteProductImage = async function(prodCode) {
   if (!currentUser || (currentUser.role !== 'admin' && currentUser.role !== 'manager')) return;
