@@ -5694,10 +5694,10 @@ window.filterTabProducts = function(val) {
 
         ${canEditImg ? `
           <div style="display:flex; gap:6px; justify-content:flex-end; border-top:1px dashed var(--card-border); padding-top:8px;">
-            <span class="sales-ghost-btn dms-file-btn" style="color:var(--primary);">
+            <label class="sales-ghost-btn" style="color:var(--primary); cursor:pointer; margin:0;">
               <i class="fa-solid fa-camera"></i> ${prodImg ? 'Đổi ảnh' : 'Gắn ảnh SP'}
-              <input type="file" accept="image/*" onchange="handleProductImageFilePick(event, '${window.escJsStr(p.code)}')">
-            </span>
+              <input type="file" onchange="handleProductImageFilePick(event, '${window.escJsStr(p.code)}')" style="position:fixed; left:-9999px; top:0; width:1px; height:1px; opacity:0.01;">
+            </label>
             ${prodImg ? `
               <button type="button" class="sales-ghost-btn" onclick="deleteProductImage('${p.code}')" style="color:var(--rose); border-color:rgba(225,29,72,0.28);">
                 <i class="fa-solid fa-trash"></i> Xóa ảnh
@@ -18973,6 +18973,74 @@ window.handleProductImageFilePick = async function(ev, prodCode) {
   }
 };
 
+window.handleProductImageFilePick = async function(ev, prodCode) {
+  const inp = ev?.target;
+  const file = inp?.files?.[0];
+  if (!file) return;
+  if (!currentUser || (currentUser.role !== 'admin' && currentUser.role !== 'manager')) {
+    if (inp) inp.value = '';
+    return alert("⛔ Chỉ Admin hoặc Manager mới có quyền cập nhật ảnh sản phẩm!");
+  }
+  const cleanCode = String(prodCode || '').trim().toUpperCase();
+  const imgKey = window.getProductImageKey(cleanCode);
+  if (!imgKey) { if (inp) inp.value = ''; return; }
+
+  try {
+    if (typeof window.showToast === 'function') window.showToast(`⏳ Đang nén & tải ảnh [${imgKey}]...`, 'info', 2200);
+    const compressed = await window.compressImageToBase64(file, 600, 0.72);
+    const nowIso = new Date().toISOString();
+    const payload = {
+      code: imgKey,
+      sampleCode: cleanCode,
+      thumb: compressed.dataUrl,
+      sizeKB: Number(compressed.sizeKB),
+      isDeleted: false,
+      updatedBy: currentUser.code || '',
+      updatedAt: nowIso
+    };
+    if (typeof window.uploadImageToCloudinary !== 'function') {
+      throw new Error("Không tìm thấy hàm uploadImageToCloudinary!");
+    }
+    const cloudUrl = await window.uploadImageToCloudinary(compressed.dataUrl, 'products');
+    payload.thumb = cloudUrl;
+    payload.storage = 'cloudinary';
+    await setDoc(doc(db, "productImages", imgKey), payload, { merge: true });
+
+    const newVer = Date.now();
+    localStorage.setItem("productImagesVersion", newVer);
+    localStorage.setItem("dms_last_sync_prod_imgs", nowIso);
+    await setDoc(doc(db, "systemMeta", "version"), { productImagesVersion: newVer }, { merge: true });
+
+    window.productImagesMap.set(imgKey, cloudUrl);
+    window._prodImgMapVer++;
+
+    const cached = (await loadProductImagesFromLocalCache())
+      .filter(x => window.getProductImageKey(x.code) !== imgKey);
+    cached.push(payload);
+    await saveProductImagesToLocalCache(cached);
+
+    const prodObj = products.find(p => String(p.code || '').trim().toUpperCase() === cleanCode);
+    const compPrefix = cleanCode.slice(0, 2);
+    const baseName = prodObj ? getNormalizedBaseProdName(prodObj.name) : '';
+    const matchedCodes = products
+      .filter(p => {
+        const pKey = window.getProductImageKey(p.code);
+        if (pKey === imgKey) return true;
+        return baseName && baseName.length >= 6 && String(p.code || '').trim().toUpperCase().slice(0, 2) === compPrefix && getNormalizedBaseProdName(p.name) === baseName;
+      })
+      .map(p => p.code);
+
+    if (typeof window.renderTabProdImgFilterBar === 'function') window.renderTabProdImgFilterBar();
+    if (typeof filterTabProducts === 'function') filterTabProducts();
+    if (typeof playSystemSound === 'function') playSystemSound('success');
+    alert(`✅ Đã lưu ảnh [${imgKey}] (${compressed.sizeKB} KB)!\nTự động áp dụng cho ${matchedCodes.length} mã: ${matchedCodes.join(', ')}`);
+  } catch (err) {
+    alert("⛔ Lỗi lưu ảnh sản phẩm: " + err.message);
+  } finally {
+    if (inp) inp.value = '';
+  }
+};
+
 window.triggerUploadProductImage = function(prodCode) {
   if (!currentUser || (currentUser.role !== 'admin' && currentUser.role !== 'manager')) {
     return alert("⛔ Chỉ Admin hoặc Manager mới có quyền cập nhật ảnh sản phẩm!");
@@ -18982,8 +19050,7 @@ window.triggerUploadProductImage = function(prodCode) {
     fileInput = document.createElement('input');
     fileInput.id = 'dmsUniversalSingleImgInput';
     fileInput.type = 'file';
-    fileInput.accept = 'image/*';
-    fileInput.style.cssText = 'position:fixed; top:-200px; left:-200px; width:1px; height:1px; opacity:0;';
+    fileInput.style.cssText = 'position:fixed; left:-9999px; top:0; width:1px; height:1px; opacity:0.01;';
     document.body.appendChild(fileInput);
   }
   fileInput.value = '';
@@ -18991,34 +19058,52 @@ window.triggerUploadProductImage = function(prodCode) {
   fileInput.click();
 };
 
-// Tự động nâng cấp toàn bộ nút chụp/chọn ảnh trong các Modal (Đội Xe, GPLX, Bảo trì, Đổ dầu, Bàn giao, Tải ảnh hàng loạt)
-(function initUniversalMobileImagePickerFix() {
-  if (window._dmsImgPickerFixBound) return;
-  window._dmsImgPickerFixBound = true;
-  const isMobileTouch = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
+// Tự động gỡ bỏ accept="image/*" và display:none trên toàn bộ nút ảnh để Vivo/Android đời cũ mở được Máy ảnh + Thư viện + Tệp
+(function initUniversalAndroidImageFix() {
+  if (window._dmsAndroidImgFixBound) return;
+  window._dmsAndroidImgFixBound = true;
+  const isAndroid = /Android/i.test(navigator.userAgent || '');
 
-  const patchInputs = (root) => {
+  const patchAllFileInputs = (root) => {
     if (!root || !root.querySelectorAll) return;
-    root.querySelectorAll('input[type="file"][accept*="image"]').forEach(inp => {
-      const parent = inp.parentElement;
-      if (parent && (parent.tagName === 'LABEL' || parent.classList.contains('dms-file-btn'))) {
-        parent.classList.add('dms-file-btn');
-        inp.style.display = '';
-      }
-      if (isMobileTouch && inp.hasAttribute('multiple')) {
-        const onchangeStr = inp.getAttribute('onchange') || '';
-        if (!onchangeStr.includes('handleBulkProductImagesSelect')) {
-          inp.removeAttribute('multiple');
+    root.querySelectorAll('input[type="file"]').forEach(inp => {
+      if (inp.dataset.dmsPatched === '1') return;
+      const acc = String(inp.getAttribute('accept') || '').toLowerCase();
+      if (acc.includes('xlsx') || acc.includes('csv')) return;
+      inp.dataset.dmsPatched = '1';
+
+      // Gỡ accept="image/*" trên Android để Funtouch OS không chặn im lặng bộ chọn tệp
+      if (isAndroid) {
+        inp.removeAttribute('accept');
+        if (inp.hasAttribute('multiple')) {
+          const fnStr = inp.getAttribute('onchange') || '';
+          if (!fnStr.includes('handleBulkProductImagesSelect')) {
+            inp.removeAttribute('multiple');
+          }
         }
       }
+      // Chuyển từ display:none sang off-screen để Android cũ luôn nhận lệnh chạm từ thẻ label
+      inp.style.display = 'block';
+      inp.style.position = 'fixed';
+      inp.style.left = '-9999px';
+      inp.style.top = '0';
+      inp.style.width = '1px';
+      inp.style.height = '1px';
+      inp.style.opacity = '0.01';
     });
   };
 
-  const mc = document.getElementById('dynamicModalContainer');
-  if (mc) {
-    patchInputs(mc);
-    new MutationObserver(() => patchInputs(mc)).observe(mc, { childList: true, subtree: true });
-  }
+  // Cảnh báo ngay nếu mở app bên trong trình duyệt con của Zalo / Facebook / Messenger
+  document.addEventListener('click', (e) => {
+    const lbl = e.target?.closest?.('label');
+    if (!lbl || !lbl.querySelector('input[type="file"]')) return;
+    if (isAndroid && /Zalo|FBAN|FBAV|Messenger/i.test(navigator.userAgent || '')) {
+      alert("⚠️ Bạn đang mở web bên trong Zalo/Messenger nên máy chặn Camera.\nHãy bấm dấu 3 chấm (⋮) góc trên bên phải và chọn 'Mở bằng trình duyệt (Chrome)'!");
+    }
+  }, true);
+
+  patchAllFileInputs(document.body);
+  new MutationObserver(() => patchAllFileInputs(document.body)).observe(document.body, { childList: true, subtree: true });
 })();
 
 window.deleteProductImage = async function(prodCode) {
