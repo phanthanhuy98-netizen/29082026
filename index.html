@@ -27427,9 +27427,96 @@ window.ddOpenBindUnknownBarcode = function(barcode) {
 };
 
 // =========================================================================
-// PHẦN 2: CHỤP ẢNH NHẬN DIỆN SẢN PHẨM (KHÔNG LƯU CLOUDINARY)
+// PHẦN 2: CAMERA TRỰC TIẾP NHẬN DIỆN SẢN PHẨM (TIẾT KIỆM TÀI NGUYÊN)
 // =========================================================================
-function ddCompressTempImageForAi(file, maxSide = 1200, quality = 0.75) {
+const DD_LIVE_AI_COOLDOWN_MS = 4000;
+const DD_LIVE_AI_STABLE_MS = 1400;
+const DD_LIVE_AI_MAX_AUTO = 3;
+
+let _ddLiveAiStream = null;
+let _ddLiveAiRaf = null;
+let _ddLiveAiBusy = false;
+let _ddLiveAiAutoCount = 0;
+let _ddLiveAiLastCallAt = 0;
+let _ddLiveAiStableSince = 0;
+let _ddLiveAiPrevLuma = null;
+let _ddLiveAiDiffCanvas = null;
+
+function ddEnsureDiffCanvas() {
+  if (!_ddLiveAiDiffCanvas) {
+    _ddLiveAiDiffCanvas = document.createElement('canvas');
+    _ddLiveAiDiffCanvas.width = 64;
+    _ddLiveAiDiffCanvas.height = 48;
+  }
+  return _ddLiveAiDiffCanvas;
+}
+
+function ddComputeFrameLumaAndDiff(videoEl) {
+  const c = ddEnsureDiffCanvas();
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(videoEl, 0, 0, c.width, c.height);
+  const data = ctx.getImageData(0, 0, c.width, c.height).data;
+  const cur = new Uint8Array(c.width * c.height);
+  let diffSum = 0;
+
+  for (let i = 0, p = 0; i < data.length; i += 4, p++) {
+    const lum = (data[i] * 77 + data[i + 1] * 150 + data[i + 2] * 29) >> 8;
+    cur[p] = lum;
+    if (_ddLiveAiPrevLuma) {
+      diffSum += Math.abs(lum - _ddLiveAiPrevLuma[p]);
+    }
+  }
+  _ddLiveAiPrevLuma = cur;
+  return diffSum / cur.length; // Trung bình chênh sáng 0..255
+}
+
+function ddCaptureLiveVideoBase64(videoEl, maxSide = 960, quality = 0.68) {
+  const vw = videoEl.videoWidth || 0;
+  const vh = videoEl.videoHeight || 0;
+  if (!vw || !vh) return '';
+  let w = vw, h = vh;
+  if (w > maxSide || h > maxSide) {
+    if (w >= h) { h = Math.round((h * maxSide) / w); w = maxSide; }
+    else { w = Math.round((w * maxSide) / h); h = maxSide; }
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, w);
+  canvas.height = Math.max(1, h);
+  canvas.getContext('2d').drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL('image/jpeg', quality);
+}
+
+async function ddStopLiveProductAiCamera() {
+  if (_ddLiveAiRaf) {
+    cancelAnimationFrame(_ddLiveAiRaf);
+    _ddLiveAiRaf = null;
+  }
+  if (_ddLiveAiStream) {
+    try { _ddLiveAiStream.getTracks().forEach(t => t.stop()); } catch (_) {}
+    _ddLiveAiStream = null;
+  }
+  _ddLiveAiPrevLuma = null;
+  _ddLiveAiStableSince = 0;
+}
+
+const _origDdStopAllScanners = window.ddStopAllScanners;
+window.ddStopAllScanners = async function() {
+  await ddStopLiveProductAiCamera();
+  if (typeof _origDdStopAllScanners === 'function') {
+    await _origDdStopAllScanners();
+  }
+};
+
+if (!window._ddLiveAiVisBound) {
+  window._ddLiveAiVisBound = true;
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && _ddLiveAiStream) {
+      ddStopLiveProductAiCamera();
+    }
+  });
+}
+
+function ddCompressTempImageForAi(file, maxSide = 1100, quality = 0.72) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error('Không đọc được ảnh chụp.'));
@@ -27465,14 +27552,113 @@ async function ddCallAiScanEndpoint(mode, imageBase64) {
   });
   const json = await resp.json().catch(() => null);
   if (!resp.ok || !json || !json.ok) {
-    throw new Error(json?.error || `Máy chủ xử lý ảnh phản hồi lỗi (${resp.status}). Kiểm tra lại cấu hình API trên Vercel.`);
+    throw new Error(json?.error || ('Máy chủ xử lý ảnh phản hồi lỗi (' + resp.status + ').'));
   }
   return json.data;
 }
 
-window.ddTriggerProductAiPhoto = function() {
+window.ddTriggerProductAiPhoto = async function() {
   ddEnsureHiddenFileInputs();
-  document.getElementById('ddWhPhotoScanInput')?.click();
+  await window.ddStopAllScanners();
+  _ddLiveAiBusy = false;
+  _ddLiveAiAutoCount = 0;
+  _ddLiveAiLastCallAt = 0;
+  _ddLiveAiStableSince = 0;
+  _ddLiveAiPrevLuma = null;
+
+  ddOpenWarehouseModal('<i class="fa-solid fa-camera" style="color:#D97706;"></i> Camera Nhận Diện Sản Phẩm', `
+    <div style="display:flex; flex-direction:column; gap:10px;">
+      <div style="position:relative; width:100%; min-height:220px; background:#0F172A; border-radius:12px; overflow:hidden; display:flex; align-items:center; justify-content:center;">
+        <video id="ddLiveProductVideo" autoplay playsinline muted style="width:100%; max-height:270px; object-fit:cover; display:block;"></video>
+        <div style="position:absolute; inset:14%; border:2px dashed rgba(255,255,255,0.75); border-radius:10px; pointer-events:none;"></div>
+      </div>
+      <div id="ddLiveProductHint" style="text-align:center; font-size:12px; font-weight:700; color:var(--text-muted); line-height:1.4;">
+        Đang mở camera sau... Đưa nhãn/thùng sản phẩm vào khung.
+      </div>
+      <div class="wh-scan-actions">
+        <button type="button" id="ddBtnCaptureNowAi" class="btn btn-blue" style="justify-content:center; padding:10px; font-size:12.5px; font-weight:800;" onclick="ddCaptureLiveProductNow()">
+          <i class="fa-solid fa-bolt"></i> Nhận diện ngay
+        </button>
+        <button type="button" class="wh-tool-btn" style="flex-direction:row; padding:10px;" onclick="ddStopLiveProductAiCamera().then(()=>document.getElementById('ddWhPhotoScanInput')?.click())">
+          <i class="fa-solid fa-image" style="color:#D97706;"></i><span class="wh-tool-label">Chọn ảnh có sẵn</span>
+        </button>
+      </div>
+    </div>
+  `);
+
+  const hintEl = document.getElementById('ddLiveProductHint');
+  const videoEl = document.getElementById('ddLiveProductVideo');
+
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    if (hintEl) hintEl.textContent = 'Trình duyệt không hỗ trợ camera trực tiếp — bấm "Chọn ảnh có sẵn".';
+    return;
+  }
+
+  try {
+    _ddLiveAiStream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }
+    });
+    if (!videoEl || !_ddLiveAiStream) {
+      await ddStopLiveProductAiCamera();
+      return;
+    }
+    videoEl.srcObject = _ddLiveAiStream;
+    if (hintEl) hintEl.textContent = 'Giữ sản phẩm trong khung — hệ thống tự nhận diện khi ổn định.';
+
+    const loop = () => {
+      if (!_ddLiveAiStream || !videoEl || !videoEl.isConnected) return;
+      if (_ddLiveAiBusy || _ddLiveAiAutoCount >= DD_LIVE_AI_MAX_AUTO) {
+        _ddLiveAiRaf = requestAnimationFrame(loop);
+        return;
+      }
+      if (videoEl.readyState >= 2) {
+        const now = Date.now();
+        const diff = ddComputeFrameLumaAndDiff(videoEl);
+        const isStill = diff < 6.5;
+
+        if (isStill) {
+          if (!_ddLiveAiStableSince) _ddLiveAiStableSince = now;
+          const elapsedStable = now - _ddLiveAiStableSince;
+          const cooldownOk = (now - _ddLiveAiLastCallAt) >= DD_LIVE_AI_COOLDOWN_MS;
+
+          if (elapsedStable >= DD_LIVE_AI_STABLE_MS && cooldownOk) {
+            const shot = ddCaptureLiveVideoBase64(videoEl, 960, 0.68);
+            if (shot) {
+              _ddLiveAiAutoCount++;
+              _ddLiveAiStableSince = 0;
+              ddProcessProductAiBase64(shot, true);
+              return;
+            }
+          } else if (hintEl) {
+            const pct = Math.min(100, Math.round((elapsedStable / DD_LIVE_AI_STABLE_MS) * 100));
+            hintEl.textContent = cooldownOk
+              ? ('Đang lấy nét nhận diện (' + pct + '%)...')
+              : 'Đang chờ lượt quét tiếp theo...';
+          }
+        } else {
+          _ddLiveAiStableSince = now;
+          if (hintEl) hintEl.textContent = 'Đang di chuyển — giữ yên 1 giây để nhận diện...';
+        }
+      }
+      _ddLiveAiRaf = requestAnimationFrame(loop);
+    };
+
+    _ddLiveAiRaf = requestAnimationFrame(loop);
+  } catch (_) {
+    await ddStopLiveProductAiCamera();
+    if (hintEl) hintEl.textContent = 'Không mở được camera trực tiếp — bấm "Chọn ảnh có sẵn".';
+  }
+};
+
+window.ddCaptureLiveProductNow = function() {
+  if (_ddLiveAiBusy) return;
+  const videoEl = document.getElementById('ddLiveProductVideo');
+  if (!videoEl || videoEl.readyState < 2) {
+    document.getElementById('ddWhPhotoScanInput')?.click();
+    return;
+  }
+  const shot = ddCaptureLiveVideoBase64(videoEl, 960, 0.68);
+  if (shot) ddProcessProductAiBase64(shot, false);
 };
 
 function ddHandleProductAiPhotoFile(ev) {
@@ -27481,7 +27667,6 @@ function ddHandleProductAiPhotoFile(ev) {
   if (file) ddRunProductPhotoAiScan(file);
 }
 
-// Chấm điểm thông minh: khử trùng từ khóa, bỏ từ chung, ưu tiên dung tích/khối lượng
 function ddScoreProductsByTokens(rawText) {
   const allTokens = Array.from(new Set(ddNormStr(rawText).split(' ').filter(t => t.length >= 2)));
   const meaningful = allTokens.filter(t => !DD_SEARCH_STOPWORDS.has(t));
@@ -27526,20 +27711,30 @@ function ddScoreProductsByTokens(rawText) {
 }
 
 async function ddRunProductPhotoAiScan(file) {
+  const dataUrl = await ddCompressTempImageForAi(file, 1100, 0.72);
+  await ddProcessProductAiBase64(dataUrl, false);
+}
+
+async function ddProcessProductAiBase64(dataUrl, isAutoTrigger) {
+  if (_ddLiveAiBusy) return;
+  _ddLiveAiBusy = true;
+  _ddLiveAiLastCallAt = Date.now();
+  await ddStopLiveProductAiCamera();
+
   ddOpenWarehouseModal('<i class="fa-solid fa-camera" style="color:#D97706;"></i> Đang Nhận Diện Sản Phẩm', `
-    <div style="text-align:center; padding:34px 12px; color:var(--text-muted); font-weight:700; line-height:1.6;">
+    <div style="text-align:center; padding:32px 12px; color:var(--text-muted); font-weight:700; line-height:1.6;">
       <i class="fa-solid fa-spinner fa-spin fa-2x" style="color:var(--primary); margin-bottom:10px;"></i><br>
       Đang đọc nhãn bao bì và đối chiếu danh mục (${products.length} mã)...
     </div>
   `);
 
   try {
-    const dataUrl = await ddCompressTempImageForAi(file, 1100, 0.72);
     const ai = await ddCallAiScanEndpoint('product', dataUrl);
 
     if (ai.barcodeText) {
       const exactBc = ddFindProductByExactCodeOrBarcode(ai.barcodeText);
       if (exactBc) {
+        _ddLiveAiBusy = false;
         _ddScanMode = 'search';
         ddHandleBarcodeResult(ai.barcodeText);
         return;
@@ -27552,6 +27747,14 @@ async function ddRunProductPhotoAiScan(file) {
     ].filter(Boolean).join(' ');
 
     const top5 = ddScoreProductsByTokens(searchBlob).slice(0, 5);
+
+    // Nếu quét tự động chưa ra mã khớp rõ và còn lượt tự động -> quay lại camera quét tiếp
+    if (top5.length === 0 && isAutoTrigger && _ddLiveAiAutoCount < DD_LIVE_AI_MAX_AUTO) {
+      _ddLiveAiBusy = false;
+      window.ddTriggerProductAiPhoto();
+      return;
+    }
+
     const summaryText = ai.summary || [ai.brand, ai.productName, ai.variant, ai.volumeOrWeight].filter(Boolean).join(' • ') || 'Đã đọc thông tin sản phẩm';
     const safeSummaryJs = window.escJsStr(summaryText);
     const safeBcJs = window.escJsStr(ai.barcodeText || '');
@@ -27591,8 +27794,8 @@ async function ddRunProductPhotoAiScan(file) {
       </div>
       ${cardsHtml}
       <div class="wh-scan-actions" style="margin-top:10px;">
-        <button type="button" class="wh-tool-btn" style="flex-direction:row; padding:10px;" onclick="ddTriggerProductAiPhoto()">
-          <i class="fa-solid fa-camera" style="color:#D97706;"></i><span class="wh-tool-label">Chụp ảnh khác</span>
+        <button type="button" class="btn btn-blue" style="justify-content:center; padding:10px;" onclick="ddTriggerProductAiPhoto()">
+          <i class="fa-solid fa-camera"></i> Quét tiếp
         </button>
         <button type="button" class="wh-tool-btn" style="flex-direction:row; padding:10px;" onclick="ddOpenProductPickerOverlay('Chọn & lưu tên cho sản phẩm', '', (p)=>ddLearnAiProduct(p.code, '${safeSummaryJs}', '${safeBcJs}'))">
           <i class="fa-solid fa-magnifying-glass" style="color:#2563EB;"></i><span class="wh-tool-label">Tự chọn mã</span>
@@ -27602,8 +27805,10 @@ async function ddRunProductPhotoAiScan(file) {
   } catch (err) {
     ddOpenWarehouseModal('<i class="fa-solid fa-circle-xmark" style="color:var(--rose);"></i> Không Nhận Diện Được Ảnh', `
       <div style="color:var(--rose); font-weight:700; font-size:13px; margin-bottom:12px; line-height:1.5;">${window.escHtml(err.message)}</div>
-      <button type="button" class="btn btn-blue" style="width:100%; justify-content:center; padding:11px;" onclick="ddTriggerProductAiPhoto()">Chụp lại ảnh</button>
+      <button type="button" class="btn btn-blue" style="width:100%; justify-content:center; padding:11px;" onclick="ddTriggerProductAiPhoto()">Mở lại camera</button>
     `);
+  } finally {
+    _ddLiveAiBusy = false;
   }
 }
 
@@ -27617,9 +27822,8 @@ window.ddLearnAiProduct = async function(prodCode, summaryText, barcodeText) {
   ddFilterProductsTabByKeyword(prodCode);
   playSystemSound('success');
   await window.ddCloseWarehouseModal();
-  alert(`✅ Đã lưu thông tin nhận diện cho mã [${prodCode}].`);
+  alert('✅ Đã lưu thông tin nhận diện cho mã [' + prodCode + '].');
 };
-
 // =========================================================================
 // PHẦN 3: DANH SÁCH SOẠN HÀNG TỪ TOA (TÁCH ẢNH TỰ DỌN 24H + CHUẨN KIỆN/LẺ)
 // =========================================================================
