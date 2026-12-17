@@ -233,15 +233,19 @@ async function callGemini(model, apiKey, systemPrompt, userPrompt, mimeType, bas
   }
 
   const generationConfig = {
-    temperature: 0,
     maxOutputTokens: maxOutputTokens || 4096,
     responseMimeType: 'application/json',
     responseSchema
   };
 
-  // Tắt suy luận ngầm trên dòng 2.5 để trả kết quả siêu tốc
-  if (/^gemini-2\.5/i.test(cleanModel)) {
+  // Ép mức suy luận tối thiểu trên Gemini 3.x để trả kết quả siêu tốc
+  if (/^gemini-3/i.test(cleanModel)) {
+    generationConfig.thinkingConfig = { thinkingLevel: 'minimal' };
+  } else if (/^gemini-2\.5/i.test(cleanModel)) {
+    generationConfig.temperature = 0;
     generationConfig.thinkingConfig = { thinkingBudget: 0 };
+  } else {
+    generationConfig.temperature = 0;
   }
 
   const geminiRes = await fetch(endpoint, {
@@ -366,7 +370,8 @@ module.exports = async function handler(req, res) {
     } else if (mode === 'invoice') {
       systemPrompt = [
         'OCR bảng kê xuất kho FMCG VN theo JSON {t: tiêu đề phiếu, i: [{c: Mã SP, n: Tên hàng, k: Kiện/Thùng, l: Lẻ, u: ĐVT, q: Lượng, p: Q/c}]}.',
-        '- Đọc đủ mọi dòng hàng từ trên xuống dưới; bỏ tiêu đề bảng, nhóm hàng, Tổng cộng, VAT, chữ ký.',
+        '- Đọc đủ mọi dòng hàng từ trên xuống dưới; bỏ tiêu đề bảng, dòng nhóm công ty, Tổng cộng, VAT, chữ ký.',
+        '- Nếu phía trên nhóm hàng có dòng tiêu đề công ty mang mã nhóm ở cột Mã SP (vd "11" - "CTy TNHH MTV Thuốc Lá Sài Gòn") và các dòng con bên dưới ghi mã rút gọn chưa có tiền tố đó (vd "E2/", "SGB/", "SGC/"), hãy tự ghép mã nhóm vào đầu c (vd "11E2/", "11SGB/", "11SGC/").',
         '- BỎ HOÀN TOÀN cột Giá và Thành tiền (không ghép vào n).',
         '- Ô trống số ghi 0, dấu chấm nghìn kiểu VN ("2.000" -> 2000). Nếu tên xuống 2 dòng thì nối gọn.'
       ].join('\n');
@@ -384,12 +389,13 @@ module.exports = async function handler(req, res) {
     const schema = mode === 'product' ? PRODUCT_SCHEMA : INVOICE_SCHEMA;
     const maxTokens = mode === 'product' ? 1024 : 8192;
 
-    // Ưu tiên tốc độ cực nhanh với 2.5-flash-lite (thinking=0), tự chuyển model nếu bận
+    // Ưu tiên Gemini 3.5 Flash-Lite (nhanh nhất, hỗ trợ thinkingLevel minimal), tự chuyển model dự phòng nếu bận
     const modelsToTry = Array.from(new Set([
-      'gemini-2.5-flash-lite',
-      'gemini-2.5-flash',
-      'gemini-2.0-flash'
-    ]));
+      process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
+      'gemini-3.5-flash-lite',
+      'gemini-3.1-flash-lite',
+      'gemini-3.6-flash'
+    ].filter(Boolean)));
 
     let parsed = null;
     let lastErr = null;
