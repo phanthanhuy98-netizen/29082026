@@ -219,8 +219,7 @@ function isAllowedOrigin(req) {
 
 async function callGemini(model, apiKey, systemPrompt, userPrompt, mimeType, base64Data, responseSchema, maxOutputTokens) {
   const cleanModel = String(model || 'gemini-2.5-flash').trim();
-  const endpoint = '[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/)' + encodeURIComponent(cleanModel) + ':generateContent';
-
+  const endpoint = 'https:' + '//generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(cleanModel) + ':generateContent';
   const userParts = [{ text: userPrompt }];
   if (base64Data) {
     userParts.push({
