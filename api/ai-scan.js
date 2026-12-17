@@ -38,7 +38,7 @@ function cleanInvoiceName(rawName, code) {
   return name.trim();
 }
 
-function normalizeInvoiceData(parsed) {
+function normalizeInvoiceData(parsed, isTextMode = false) {
   const docTitle = String(parsed && parsed.docTitle ? parsed.docTitle : '').trim();
   const rawItems = Array.isArray(parsed && parsed.items) ? parsed.items : [];
   const items = [];
@@ -56,6 +56,7 @@ function normalizeInvoiceData(parsed) {
     let qty = parseVnNumber(it.qty);
     let packSize = parseVnNumber(it.packSize);
     const unit = String(it.unit || '').trim();
+    const isLargeUnit = /^(thùng|thung|kiện|kien|thg|th|bao|két|ket)$/i.test(unit);
     let note = String(it.note || '').trim();
     let mathOk = true;
     let mathWarning = '';
@@ -67,19 +68,25 @@ function normalizeInvoiceData(parsed) {
 
     if (packSize > 1 && (cartons > 0 || oddQty > 0)) {
       const expected = Math.round((cartons * packSize + oddQty) * 100) / 100;
-      if (qty <= 0) {
+      if (qty <= 0 || (oddQty === 0 && qty === cartons && (isTextMode || isLargeUnit))) {
         qty = expected;
       } else if (Math.abs(qty * 1000 - expected) <= 0.01) {
         qty = expected;
-      } else if (Math.abs(qty - expected) > 0.01) {
+      } else if (!isTextMode && Math.abs(qty - expected) > 0.01) {
         mathOk = false;
         const expr = cartons + '×' + packSize + (oddQty > 0 ? '+' + oddQty : '') + '=' + expected;
-        mathWarning = 'Lệch cột số liệu (' + expr + ' ≠ Lượng ' + qty + ') — cần đối chiếu lại';
+        mathWarning = 'Lệch cột số liệu (' + expr + ' ≠ Lượng ' + qty + ') — cần đối chiếu ảnh gốc';
+      } else if (isTextMode) {
+        qty = expected;
       }
     } else if (cartons === 0 && oddQty === 0 && qty > 0) {
-      if (packSize > 1 && qty >= packSize) {
+      if (packSize > 1 && !isLargeUnit && qty >= packSize) {
         cartons = Math.floor(qty / packSize);
         oddQty = Math.round((qty % packSize) * 100) / 100;
+      } else if (isLargeUnit) {
+        cartons = qty;
+        oddQty = 0;
+        if (packSize > 1) qty = Math.round(cartons * packSize * 100) / 100;
       } else {
         oddQty = qty;
       }
@@ -422,7 +429,7 @@ module.exports = async function handler(req, res) {
 
     const normalized = mode === 'product'
       ? normalizeProductData(parsed)
-      : normalizeInvoiceData(parsed);
+      : normalizeInvoiceData(parsed, mode === 'text');
 
     return res.status(200).json({ ok: true, mode, data: normalized });
   } catch (err) {
