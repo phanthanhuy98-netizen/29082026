@@ -27324,44 +27324,61 @@ async function ddHandleBarcodePhotoFile(ev) {
 async function ddHandleBarcodeResult(rawCode) {
   if (_ddHandlingScanLock) return;
   _ddHandlingScanLock = true;
-  await window.ddStopAllScanners();
   const code = String(rawCode || '').trim();
   if (!code) {
     _ddHandlingScanLock = false;
     return;
   }
-  triggerHaptic(30);
 
-  // Chế độ 1: Gắn mã vạch cho 1 vật tư cụ thể
+  await window.ddStopAllScanners();
+  triggerHaptic(25);
+
+  // 1. Chế độ gắn mã vạch trực tiếp cho 1 vật tư
   if (_ddScanMode === 'bind' && _ddScanBindCode) {
     await ddSaveLearnedMeta(_ddScanBindCode, { barcode: code });
     playSystemSound('success');
     await window.ddCloseWarehouseModal();
-    alert(`✅ Đã gắn mã vạch [${code}] cho sản phẩm [${_ddScanBindCode}].`);
+    showToast('Đã gắn mã [' + code + '] cho [' + _ddScanBindCode + ']', 'success', 2400);
     _ddHandlingScanLock = false;
     return;
   }
 
-  const matchedProd = ddFindProductByExactCodeOrBarcode(code);
+  // 2. Tra thẳng mã có sẵn trong máy (Mã VTHH, mã vạch đã gắn, hoặc tên gọi tắt)
+  let matchedProd = ddFindProductByExactCodeOrBarcode(code);
+  if (!matchedProd && typeof parseProductSearchQuery === 'function' && typeof getProductSearchScore === 'function') {
+    const parsedQ = parseProductSearchQuery(code);
+    if (parsedQ) {
+      let bestEntry = null;
+      let bestScore = Infinity;
+      for (const entry of productIndexMap.values()) {
+        if (!isProductAllowedByCompanyDvt(entry.product)) continue;
+        const sc = getProductSearchScore(entry, parsedQ);
+        if (sc >= 1 && sc <= 3 && sc < bestScore) {
+          bestScore = sc;
+          bestEntry = entry;
+        }
+      }
+      if (bestEntry) matchedProd = bestEntry.product;
+    }
+  }
 
-  // Chế độ 2: Quét kiểm hàng ngay trong Danh Sách Soạn Hàng
+  // 3. Chế độ quét kiểm trên danh sách soạn toa
   if (_ddScanMode === 'pick') {
     const session = ddReadLocalJson(DD_PICK_STORAGE_KEY, null);
+    _ddHandlingScanLock = false;
     if (!session || !Array.isArray(session.items)) {
       await window.ddCloseWarehouseModal();
-      _ddHandlingScanLock = false;
       return;
     }
     if (!matchedProd) {
       playSystemSound('error');
       const okBind = await window.showCustomConfirm(
-        'Chưa Gắn Mã Vạch Này',
-        `Mã [${code}] chưa được liên kết với sản phẩm nào.\nChọn sản phẩm để gắn mã này ngay?`,
-        'fa-barcode', 'Chọn sản phẩm', 'Quay lại toa'
+        'Chưa Gắn Mã Này',
+        'Mã [' + code + '] chưa có trong máy. Chọn sản phẩm để gắn ngay?',
+        'fa-barcode', 'Gắn sản phẩm', 'Quay lại toa'
       );
-      _ddHandlingScanLock = false;
       if (okBind) {
-        window.ddOpenProductPickerOverlay(`Gắn mã [${code}] cho sản phẩm`, '', async (p) => {
+        window.ddOpenProductPickerOverlay('Gắn mã [' + code + '] cho sản phẩm', '', async (p) => {
           await ddSaveLearnedMeta(p.code, { barcode: code });
           ddCheckScannedProductAgainstPicking(p);
         });
@@ -27370,50 +27387,39 @@ async function ddHandleBarcodeResult(rawCode) {
       }
       return;
     }
-    _ddHandlingScanLock = false;
     ddCheckScannedProductAgainstPicking(matchedProd);
     return;
   }
 
-  // Chế độ 3: Quét tìm vật tư ở tab Hàng / VT
+  // 4. Chế độ tìm hàng: mã có sẵn -> đóng khung quét & gọi thẳng sản phẩm ra màn hình
   _ddHandlingScanLock = false;
   if (matchedProd) {
     playSystemSound('success');
+    await window.ddCloseWarehouseModal();
     ddFilterProductsTabByKeyword(matchedProd.code);
-    const thumb = typeof window.getProductImage === 'function' ? window.getProductImage(matchedProd.code) : '';
-    const ratio = Number(matchedProd.tyLeQuyDoi || 50);
-    ddOpenWarehouseModal('<i class="fa-solid fa-circle-check" style="color:#059669;"></i> Đã Tìm Thấy Sản Phẩm', `
-      <div style="display:flex; gap:12px; align-items:center; background:var(--bg-dark); border:1px solid rgba(16,185,129,0.4); border-left:4px solid #059669; border-radius:12px; padding:12px; margin-bottom:12px;">
-        ${thumb ? `<img src="${thumb}" onclick="openImageLightbox('${window.escJsStr(thumb)}', '[${window.escJsStr(matchedProd.code)}] ${window.escJsStr(matchedProd.name || '')}')" style="width:68px; height:68px; object-fit:cover; border-radius:10px; cursor:zoom-in; background:#fff; flex-shrink:0;">` : ''}
-        <div style="min-width:0; flex:1;">
-          <div style="font-size:14.5px; font-weight:800; color:var(--text-main); line-height:1.35; word-break:break-word;">[${window.escHtml(matchedProd.code)}] ${window.escHtml(matchedProd.name || '')}</div>
-          <div style="font-size:12px; color:var(--text-muted); margin-top:4px;">Mã vạch: <b style="color:var(--primary);">${window.escHtml(code)}</b> • ĐVT: <b>${window.escHtml(matchedProd.dvt || 'đv')}</b> • Q/C: <b>${ratio}</b></div>
-          <div style="font-size:13px; color:var(--rose); font-weight:900; margin-top:4px;">Giá bán: ${(Number(matchedProd.price || 0) / 1000).toLocaleString('en-US')}K</div>
-        </div>
-      </div>
-      <div class="wh-scan-actions">
-        <button type="button" class="wh-tool-btn" style="flex-direction:row; padding:10px;" onclick="ddStartBarcodeScanner('search')">
-          <i class="fa-solid fa-barcode" style="color:#2563EB;"></i><span class="wh-tool-label">Quét tiếp</span>
-        </button>
-        <button type="button" class="btn btn-blue" style="justify-content:center; padding:10px;" onclick="ddCloseWarehouseModal()">Xem danh sách</button>
-      </div>
-    `);
-  } else {
-    playSystemSound('error');
-    const safeBc = window.escJsStr(code);
-    ddOpenWarehouseModal('<i class="fa-solid fa-circle-info" style="color:#D97706;"></i> Chưa Gắn Mã Vạch Này', `
-      <div style="background:var(--bg-dark); border:1px dashed var(--card-border); border-radius:12px; padding:12px; margin-bottom:12px; font-size:13px; line-height:1.5;">
-        Mã vừa quét: <b style="color:var(--primary); font-size:15px;">${window.escHtml(code)}</b><br>
-        <span style="color:var(--text-muted);">Mã này chưa được liên kết với sản phẩm nào trong danh mục. Gắn 1 lần để lần sau quét là nhận ngay.</span>
-      </div>
-      <div class="wh-scan-actions">
-        <button type="button" class="btn btn-blue" style="justify-content:center; padding:11px; font-weight:800;" onclick="ddOpenBindUnknownBarcode('${safeBc}')">
-          <i class="fa-solid fa-link"></i> Gắn sản phẩm
-        </button>
-        <button type="button" class="wh-tool-btn" style="flex-direction:row; padding:11px;" onclick="ddStartBarcodeScanner('search')">Quét lại</button>
-      </div>
-    `);
+    showToast('[' + matchedProd.code + '] ' + (matchedProd.name || ''), 'success', 2200);
+    const listContainer = document.getElementById('productCardsContainer');
+    if (listContainer) {
+      listContainer.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+    return;
   }
+
+  // Mã chưa có trong máy -> cho gắn nhanh 1 lần để lần sau gọi ra tức thì
+  playSystemSound('error');
+  const safeBc = window.escJsStr(code);
+  ddOpenWarehouseModal('<i class="fa-solid fa-barcode" style="color:#D97706;"></i> Mã Chưa Được Gắn', `
+    <div style="background:var(--bg-dark); border:1px dashed var(--card-border); border-radius:12px; padding:12px; margin-bottom:12px; font-size:13px; line-height:1.5;">
+      Mã quét: <b style="color:var(--primary); font-size:15px;">${window.escHtml(code)}</b><br>
+      <span style="color:var(--text-muted);">Gắn vào sản phẩm 1 lần để lần sau quét là gọi ra ngay như siêu thị.</span>
+    </div>
+    <div class="wh-scan-actions">
+      <button type="button" class="btn btn-blue" style="justify-content:center; padding:11px; font-weight:800;" onclick="ddOpenBindUnknownBarcode('${safeBc}')">
+        <i class="fa-solid fa-link"></i> Gắn sản phẩm
+      </button>
+      <button type="button" class="wh-tool-btn" style="flex-direction:row; padding:11px;" onclick="ddStartBarcodeScanner('search')">Quét lại</button>
+    </div>
+  `);
 }
 
 window.ddOpenBindUnknownBarcode = function(barcode) {
