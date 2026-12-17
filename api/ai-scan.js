@@ -1,7 +1,5 @@
-// api/ai-scan.js — Vercel Serverless Function (DMS ĐẠI ĐÔNG PRO)
-//   1) mode: "invoice" -> Đọc ảnh bảng kê xuất kho + Checksum toán học (Kiện × Q/c + Lẻ = Lượng)
-//   2) mode: "product" -> Nhận diện bao bì/thùng (phân biệt Thùng/Lẻ) & mã vạch
-//   3) mode: "text"    -> Đọc tin nhắn Zalo / văn bản / bảng Excel dán vào (lọc bỏ rác, tách đúng món & SL)
+// api/ai-scan.js — Vercel Serverless Function (DMS ĐẠI ĐÔNG TURBO)
+// Tối ưu tốc độ: thinkingBudget = 0 + ưu tiên flash-lite + schema JSON rút gọn
 
 function parseVnNumber(val) {
   if (typeof val === 'number') {
@@ -39,23 +37,25 @@ function cleanInvoiceName(rawName, code) {
 }
 
 function normalizeInvoiceData(parsed, isTextMode = false) {
-  const docTitle = String(parsed && parsed.docTitle ? parsed.docTitle : '').trim();
-  const rawItems = Array.isArray(parsed && parsed.items) ? parsed.items : [];
+  const docTitle = String((parsed && (parsed.t !== undefined ? parsed.t : parsed.docTitle)) || '').trim();
+  const rawItems = Array.isArray(parsed && parsed.i)
+    ? parsed.i
+    : (Array.isArray(parsed && parsed.items) ? parsed.items : []);
   const items = [];
 
   for (let i = 0; i < rawItems.length; i++) {
     const it = rawItems[i] || {};
-    const code = String(it.code || '').trim();
-    const name = cleanInvoiceName(it.name || it.productName || '', code);
+    const code = String(it.c !== undefined ? it.c : (it.code || '')).trim();
+    const name = cleanInvoiceName(it.n !== undefined ? it.n : (it.name || it.productName || ''), code);
     if (!name && !code) continue;
 
     if (!code && /^(tổng|tong\s*cong|cộng|ctcp|công\s*ty|trang\s*\d)/i.test(name)) continue;
 
-    let cartons = parseVnNumber(it.cartons);
-    let oddQty = parseVnNumber(it.oddQty);
-    let qty = parseVnNumber(it.qty);
-    let packSize = parseVnNumber(it.packSize);
-    const unit = String(it.unit || '').trim();
+    let cartons = parseVnNumber(it.k !== undefined ? it.k : it.cartons);
+    let oddQty = parseVnNumber(it.l !== undefined ? it.l : it.oddQty);
+    let qty = parseVnNumber(it.q !== undefined ? it.q : it.qty);
+    let packSize = parseVnNumber(it.p !== undefined ? it.p : it.packSize);
+    const unit = String(it.u !== undefined ? it.u : (it.unit || '')).trim();
     const isLargeUnit = /^(thùng|thung|kiện|kien|thg|th|bao|két|ket)$/i.test(unit);
     let note = String(it.note || '').trim();
     let mathOk = true;
@@ -153,29 +153,29 @@ function formatFriendlyGeminiError(rawMsg, statusCode) {
   return 'Không thể xử lý: ' + msg;
 }
 
+// Schema rút gọn 1 ký tự giúp giảm ~35% lượng token trả về -> nhanh hơn hẳn
 const INVOICE_SCHEMA = {
   type: 'OBJECT',
   properties: {
-    docTitle: { type: 'STRING' },
-    items: {
+    t: { type: 'STRING' },
+    i: {
       type: 'ARRAY',
       items: {
         type: 'OBJECT',
         properties: {
-          code: { type: 'STRING' },
-          name: { type: 'STRING' },
-          cartons: { type: 'NUMBER' },
-          oddQty: { type: 'NUMBER' },
-          unit: { type: 'STRING' },
-          qty: { type: 'NUMBER' },
-          packSize: { type: 'NUMBER' },
-          note: { type: 'STRING' }
+          c: { type: 'STRING' },
+          n: { type: 'STRING' },
+          k: { type: 'NUMBER' },
+          l: { type: 'NUMBER' },
+          u: { type: 'STRING' },
+          q: { type: 'NUMBER' },
+          p: { type: 'NUMBER' }
         },
-        required: ['code', 'name', 'cartons', 'oddQty', 'unit', 'qty', 'packSize', 'note']
+        required: ['c', 'n', 'k', 'l', 'u', 'q', 'p']
       }
     }
   },
-  required: ['docTitle', 'items']
+  required: ['t', 'i']
 };
 
 const PRODUCT_SCHEMA = {
@@ -218,8 +218,9 @@ function isAllowedOrigin(req) {
 }
 
 async function callGemini(model, apiKey, systemPrompt, userPrompt, mimeType, base64Data, responseSchema, maxOutputTokens) {
-  const cleanModel = String(model || 'gemini-2.5-flash').trim();
-  const endpoint = 'https:' + '//generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(cleanModel) + ':generateContent';
+  const cleanModel = String(model || 'gemini-2.5-flash-lite').trim();
+  const endpoint = 'https:' + '//[generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/)' + encodeURIComponent(cleanModel) + ':generateContent';
+
   const userParts = [{ text: userPrompt }];
   if (base64Data) {
     userParts.push({
@@ -228,6 +229,18 @@ async function callGemini(model, apiKey, systemPrompt, userPrompt, mimeType, bas
         data: base64Data
       }
     });
+  }
+
+  const generationConfig = {
+    temperature: 0,
+    maxOutputTokens: maxOutputTokens || 4096,
+    responseMimeType: 'application/json',
+    responseSchema
+  };
+
+  // Tắt suy luận ngầm trên dòng 2.5 để trả kết quả siêu tốc
+  if (/^gemini-2\.5/i.test(cleanModel)) {
+    generationConfig.thinkingConfig = { thinkingBudget: 0 };
   }
 
   const geminiRes = await fetch(endpoint, {
@@ -246,12 +259,7 @@ async function callGemini(model, apiKey, systemPrompt, userPrompt, mimeType, bas
           parts: userParts
         }
       ],
-      generationConfig: {
-        temperature: 0.1,
-        maxOutputTokens: maxOutputTokens || 4096,
-        responseMimeType: 'application/json',
-        responseSchema
-      }
+      generationConfig
     })
   });
 
@@ -348,57 +356,39 @@ module.exports = async function handler(req, res) {
 
     if (mode === 'text') {
       systemPrompt = [
-        'Bạn là trợ lý kho phân phối hàng tiêu dùng (FMCG) tại Việt Nam.',
-        'Nhiệm vụ: Đọc đoạn văn bản bất kỳ (tin nhắn Zalo, bảng copy Excel, ghi chú đặt hàng) và CHỈ trích xuất các MẶT HÀNG + SỐ LƯỢNG cần soạn.',
-        'Quy tắc bắt buộc:',
-        '- LOẠI BỎ HOÀN TOÀN nội dung không phải hàng hóa: lời chào, tên người gửi, giờ chat Zalo, SĐT, địa chỉ, giờ giao, tài khoản ngân hàng, tổng tiền, chiết khấu, VAT, cảm ơn.',
-        '- Nếu nhiều mặt hàng viết chung 1 dòng (cách nhau bởi dấu phẩy, chấm phẩy, "và", "với", "+") phải TÁCH THÀNH TỪNG MỤC RIÊNG.',
-        '- Hiểu cả số lượng đứng TRƯỚC tên hàng ("5 thùng hảo hảo", "3t omachi", "2 cây 11SGB/") lẫn đứng SAU tên hàng ("hảo hảo 5t", "11SGB/ x 3").',
-        '- Quy ước đơn vị VN: "t", "th", "thg", "thùng", "kiện" -> điền vào cartons (số thùng); các đơn vị lẻ ("cây", "gói", "hộp", "chai", "lon", "lốc", "can", "bịch", "túi", "cái") -> điền vào oddQty và unit.',
-        '- Nếu có cả thùng và lẻ ("2 thùng 5 gói", "2T 5L") -> cartons: 2, oddQty: 5.',
-        '- KHÔNG nhầm giá tiền (vd: 150k, 170.000đ) thành số lượng. Nếu có mã sản phẩm (vd: 11SGB/, 20M1+, 02KK00313) thì điền vào trường "code", không có thì "".',
-        '- Nếu văn bản không có bất kỳ mặt hàng nào hợp lệ -> trả về items: [].',
-        '- docTitle: trích tên khách hàng / tên đơn nếu thấy, không có thì "".'
+        'Trích xuất mặt hàng + số lượng từ tin nhắn Zalo / bảng Excel (kho FMCG VN) theo JSON {t: tiêu đề, i: [{c: mã SP, n: tên hàng, k: số thùng/kiện, l: số lẻ, u: ĐVT, q: tổng SL, p: quy cách}]}.',
+        '- Bỏ hoàn toàn lời chào, giờ chat, SĐT, địa chỉ, STK, giá tiền, tổng cộng, VAT.',
+        '- Tách riêng từng món nếu viết chung 1 dòng. Hiểu số đứng trước hoặc sau tên hàng ("5t", "3 thùng", "2 cây").',
+        '- Không có hàng hợp lệ trả i: [].'
       ].join('\n');
-      userPrompt = 'Hãy lọc và trích xuất danh sách mặt hàng cần soạn từ đoạn văn bản sau:\n\n' + rawText;
+      userPrompt = rawText;
     } else if (mode === 'invoice') {
       systemPrompt = [
-        'Bạn là chuyên gia OCR đọc bảng kê xuất kho, toa hàng, phiếu giao hàng kho phân phối hàng tiêu dùng (FMCG) tại Việt Nam.',
-        'Nhiệm vụ: Trích xuất TẤT CẢ các dòng sản phẩm trong ảnh theo đúng thứ tự từ trên xuống dưới, KHÔNG BỎ SÓT dòng nào.',
-        'Quy tắc bắt buộc:',
-        '- Bỏ qua tiêu đề bảng, dòng tên nhóm nhà cung cấp, dòng Tổng cộng, chiết khấu, VAT, số trang, chữ ký.',
-        '- BỎ QUA HOÀN TOÀN cột "Giá" và cột "Thành tiền". KHÔNG ghép giá tiền hay thành tiền vào trường "name".',
-        '- Với bảng kê có các cột: TT | Mã SP | Tên hàng | Kiện | Lẻ | ĐVT | Lượng | Giá | Thành tiền | Q/c:',
-        '  + code: mã ở cột Mã SP, không có thì "".',
-        '  + name: CHỈ tên đầy đủ hàng hóa (giữ nguyên quy cách trong tên nếu có, nối đủ nếu xuống 2 dòng).',
-        '  + cartons: số ở cột Kiện / Thùng (ô trống ghi 0).',
-        '  + oddQty: số ở cột Lẻ (ô trống ghi 0).',
-        '  + unit: đơn vị tính ở cột ĐVT (vd: gói, hộp, chai, lốc, thùng).',
-        '  + qty: tổng số lượng ở cột Lượng (dấu chấm hàng nghìn kiểu VN như "2.000" là 2000).',
-        '  + packSize: số ở cột Q/c (không có ghi 0).',
-        '- Với toa viết tay / toa không chia cột: mua theo thùng/kiện điền cartons, mua lẻ điền oddQty và qty.',
-        '- note: để "" nếu đọc rõ; chỉ ghi chú ngắn nếu bị mờ hoặc che khuất.'
+        'OCR bảng kê xuất kho FMCG VN theo JSON {t: tiêu đề phiếu, i: [{c: Mã SP, n: Tên hàng, k: Kiện/Thùng, l: Lẻ, u: ĐVT, q: Lượng, p: Q/c}]}.',
+        '- Đọc đủ mọi dòng hàng từ trên xuống dưới; bỏ tiêu đề bảng, nhóm hàng, Tổng cộng, VAT, chữ ký.',
+        '- BỎ HOÀN TOÀN cột Giá và Thành tiền (không ghép vào n).',
+        '- Ô trống số ghi 0, dấu chấm nghìn kiểu VN ("2.000" -> 2000). Nếu tên xuống 2 dòng thì nối gọn.'
       ].join('\n');
-      userPrompt = 'Hãy trích xuất đầy đủ mọi dòng hàng hóa gồm Mã SP, Tên hàng, Kiện, Lẻ, ĐVT, Lượng và Q/c (bỏ Giá và Thành tiền).';
+      userPrompt = 'Trích xuất đủ các dòng hàng hóa trong ảnh bảng kê.';
     } else {
       systemPrompt = [
-        'Bạn là chuyên gia nhận diện hàng tiêu dùng, thực phẩm, dầu ăn, đồ uống và thùng hàng kho tại Việt Nam.',
-        'Nhiệm vụ: Đọc chính xác chữ in trên bao bì/thùng/nhãn sản phẩm để tìm đúng mã hàng trong danh mục kho.',
-        'Quy tắc bắt buộc:',
-        '- Đọc kỹ: thương hiệu (brand), tên sản phẩm (productName), hương vị/phân loại (variant), dung tích/khối lượng chính xác (vd: 65g, 75g, 330ml, 1L, 5L), quy cách đóng thùng (packSize) và dãy số mã vạch nếu thấy (barcodeText).',
-        '- packType: ghi "thung" nếu ảnh là nguyên thùng carton / kiện lớn / lốc lớn; ghi "le" nếu là 1 gói/chai/lon/hộp lẻ; không chắc thì "unknown".',
-        '- keywords: mảng 5 đến 10 từ khóa ngắn gồm thương hiệu, hương vị, dung tích/khối lượng và tên viết tắt phổ biến (vd: "Hảo Hảo" -> thêm "HH", "Tôm chua cay" -> thêm "TCC") để dễ khớp kho.'
+        'Nhận diện bao bì/thùng sản phẩm tiêu dùng VN để tìm mã trong kho.',
+        '- Đọc chính xác: brand, productName, variant, volumeOrWeight (vd 65g, 330ml, 1L), packSize, barcodeText.',
+        '- packType: "thung" nếu là thùng carton/kiện lớn, "le" nếu là gói/chai/lon/hộp lẻ, không rõ ghi "unknown".',
+        '- keywords: 5-8 từ khóa ngắn gồm thương hiệu, vị, dung tích, viết tắt phổ biến.'
       ].join('\n');
-      userPrompt = 'Hãy nhận diện chính xác sản phẩm trong ảnh (phân biệt rõ thùng hay lẻ, dung tích và hương vị).';
+      userPrompt = 'Nhận diện sản phẩm trong ảnh.';
     }
 
     const schema = mode === 'product' ? PRODUCT_SCHEMA : INVOICE_SCHEMA;
     const maxTokens = mode === 'product' ? 1024 : 8192;
 
-    const modelsToTry =
-      mode === 'invoice'
-        ? Array.from(new Set(['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash', process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite'].filter(Boolean)))
-        : Array.from(new Set([process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite', 'gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash'].filter(Boolean)));
+    // Ưu tiên tốc độ cực nhanh với 2.5-flash-lite (thinking=0), tự chuyển model nếu bận
+    const modelsToTry = Array.from(new Set([
+      'gemini-2.5-flash-lite',
+      'gemini-2.5-flash',
+      'gemini-2.0-flash'
+    ]));
 
     let parsed = null;
     let lastErr = null;
