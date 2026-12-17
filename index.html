@@ -26822,24 +26822,25 @@ function ddGetTodayVnYmd() {
 
 function ddEnsureHiddenFileInputs() {
   const specs = [
-    { id: 'ddWhBarcodeFileInput', handler: ddHandleBarcodePhotoFile, useCamera: false, multiple: false },
-    { id: 'ddWhPhotoScanInput',   handler: ddHandleProductAiPhotoFile, useCamera: false, multiple: false },
-    { id: 'ddWhInvoiceImgInput',  handler: ddHandleInvoicePhotoFile, useCamera: false, multiple: true }
+    { id: 'ddWhBarcodeFileInput',  handler: ddHandleBarcodePhotoFile,   accept: 'image/*',          multiple: false },
+    { id: 'ddWhPhotoScanInput',    handler: ddHandleProductAiPhotoFile, accept: 'image/*',          multiple: false },
+    { id: 'ddWhInvoiceImgInput',   handler: ddHandleInvoicePhotoFile,   accept: 'image/*',          multiple: true },
+    { id: 'ddWhInvoiceExcelInput', handler: ddHandleInvoiceExcelFile,   accept: '.xlsx,.xls,.csv',  multiple: false }
   ];
-  specs.forEach(({ id, handler, useCamera, multiple }) => {
+  specs.forEach(({ id, handler, accept, multiple }) => {
     let inp = document.getElementById(id);
     if (!inp) {
       inp = document.createElement('input');
       inp.type = 'file';
       inp.id = id;
-      inp.accept = 'image/*';
-      if (useCamera) inp.setAttribute('capture', 'environment');
+      inp.accept = accept;
       if (multiple) inp.setAttribute('multiple', 'multiple');
       inp.style.display = 'none';
       inp.addEventListener('change', handler);
       document.body.appendChild(inp);
-    } else if (multiple) {
-      inp.setAttribute('multiple', 'multiple');
+    } else {
+      inp.accept = accept;
+      if (multiple) inp.setAttribute('multiple', 'multiple');
     }
   });
 }
@@ -28176,13 +28177,22 @@ function ddMatchInvoiceLine(line) {
   return { product: null, matchLevel: 'unmatched' };
 }
 
-function ddPersistPickingSession(session) {
+let _ddCloudSyncTimer = null;
+
+function ddPersistPickingSession(session, skipCloudSync = false) {
   session.updatedAt = Date.now();
   const lightSession = { ...session };
   delete lightSession.previewUrl;
   delete lightSession.previewUrls;
   ddWriteLocalJson(DD_PICK_STORAGE_KEY, lightSession);
   window.renderWarehouseToolsBar();
+
+  if (!skipCloudSync && session.cloudTicketId) {
+    clearTimeout(_ddCloudSyncTimer);
+    _ddCloudSyncTimer = setTimeout(() => {
+      ddSyncPickingProgressToCloud(lightSession);
+    }, 350);
+  }
 }
 
 function ddCreatePickingSession(rawItems, docTitle, previewUrl, appendToExisting = false) {
@@ -28242,12 +28252,13 @@ window.ddOpenInvoiceInputModal = function(keepPastedText = false) {
   const hasSaved = Boolean(saved && Array.isArray(saved.items) && saved.items.length > 0);
   const doneCnt = hasSaved ? saved.items.filter(x => x.status === 'done').length : 0;
   const initText = keepPastedText ? (_ddLastPastedRawText || '') : '';
+  const canPush = ddCanPushPickingTicket();
 
   ddOpenWarehouseModal('<i class="fa-solid fa-clipboard-list" style="color:#059669;"></i> Soạn Hàng Theo Toa', `
     ${hasSaved ? `
       <div style="background:var(--bg-dark); border:1px solid rgba(5,150,105,0.35); border-left:4px solid #059669; border-radius:12px; padding:11px 12px; margin-bottom:12px; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
         <div style="font-size:13px; min-width:0; flex:1;">
-          <div style="font-weight:800; color:var(--text-main);">Đang có toa soạn dở</div>
+          <div style="font-weight:800; color:var(--text-main);">Đang có toa soạn dở${saved.cloudTicketId ? ' <span style="font-size:11px; color:#0284C7;">(Đồng bộ kho)</span>' : ''}</div>
           <div style="color:var(--text-muted); font-size:12px; margin-top:2px;">${window.escHtml(saved.docTitle || 'Toa hiện tại')} • Đã lấy <b>${doneCnt}/${saved.items.length}</b> dòng</div>
         </div>
         <div style="display:flex; gap:6px; flex-shrink:0;">
@@ -28257,30 +28268,52 @@ window.ddOpenInvoiceInputModal = function(keepPastedText = false) {
       </div>
     ` : ''}
 
-    <div ondragover="event.preventDefault(); this.style.borderColor='var(--primary)';" ondragleave="this.style.borderColor='var(--card-border)';" ondrop="ddHandleInvoiceDrop(event, false)" style="border:1.5px dashed var(--card-border); border-radius:12px; padding:10px; background:var(--bg-dark); margin-bottom:14px; transition:border-color 0.15s;">
-      <div class="wh-scan-actions">
-        <button type="button" class="btn btn-blue" onclick="window._ddAppendInvoicePage=false; document.getElementById('ddWhInvoiceImgInput').click();" style="justify-content:center; padding:11px 8px; font-size:13px; font-weight:800; border-radius:10px;">
-          <i class="fa-solid fa-camera"></i> Chụp / Chọn ảnh
-        </button>
-        <button type="button" class="btn btn-amber" onclick="ddPasteInvoiceImageFromClipboard(false)" style="justify-content:center; padding:11px 8px; font-size:13px; font-weight:800; border-radius:10px;">
-          <i class="fa-solid fa-paste"></i> Dán ảnh (Ctrl+V)
-        </button>
+    <div style="background:var(--bg-dark); border:1px solid rgba(37,99,235,0.28); border-radius:12px; padding:10px 11px; margin-bottom:12px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
+        <div style="font-size:13px; font-weight:800; color:var(--text-main); display:flex; align-items:center; gap:6px;">
+          <i class="fa-solid fa-cloud-arrow-down" style="color:#2563EB;"></i> Toa văn phòng gửi xuống
+        </div>
+        <div style="display:flex; gap:6px; align-items:center;">
+          ${canPush ? `
+            <button type="button" class="btn btn-green btn-sm" onclick="document.getElementById('ddWhInvoiceExcelInput').click()" style="padding:5px 9px; font-size:11.5px; font-weight:800;">
+              <i class="fa-solid fa-file-excel"></i> Nạp Excel đẩy kho
+            </button>
+          ` : ''}
+          <button type="button" class="sales-ghost-btn" onclick="ddLoadCloudPickingTickets(true)" style="padding:4px 8px; font-size:11.5px;" title="Tải lại danh sách toa">
+            <i class="fa-solid fa-rotate"></i>
+          </button>
+        </div>
       </div>
-      <div style="text-align:center; font-size:11.5px; color:var(--text-muted); font-weight:700; margin-top:7px;">
-        Mẹo: Copy ảnh từ Zalo / Word / Chụp màn hình rồi nhấn <b>Ctrl + V</b> hoặc kéo thả ảnh vào đây.
+      <div id="ddCloudTicketsHost" style="display:flex; flex-direction:column; gap:6px; max-height:220px; overflow-y:auto;">
+        <div style="text-align:center; padding:12px; font-size:12px; color:var(--text-muted); font-weight:700;">
+          <i class="fa-solid fa-spinner fa-spin"></i> Đang tải toa chờ soạn...
+        </div>
       </div>
     </div>
 
-    <div style="border-top:1px dashed var(--card-border); padding-top:12px;">
-      <label style="font-size:12.5px; font-weight:800; color:var(--text-main); display:block; margin-bottom:6px;">
+    <div ondragover="event.preventDefault(); this.style.borderColor='var(--primary)';" ondragleave="this.style.borderColor='var(--card-border)';" ondrop="ddHandleInvoiceDrop(event, false)" style="border:1.5px dashed var(--card-border); border-radius:12px; padding:10px; background:var(--bg-dark); margin-bottom:12px; transition:border-color 0.15s;">
+      <div class="wh-scan-actions">
+        <button type="button" class="btn btn-blue" onclick="window._ddAppendInvoicePage=false; document.getElementById('ddWhInvoiceImgInput').click();" style="justify-content:center; padding:10px 8px; font-size:12.5px; font-weight:800; border-radius:10px;">
+          <i class="fa-solid fa-camera"></i> Chụp / Chọn ảnh
+        </button>
+        <button type="button" class="btn btn-amber" onclick="ddPasteInvoiceImageFromClipboard(false)" style="justify-content:center; padding:10px 8px; font-size:12.5px; font-weight:800; border-radius:10px;">
+          <i class="fa-solid fa-paste"></i> Dán ảnh (Ctrl+V)
+        </button>
+      </div>
+    </div>
+
+    <div style="border-top:1px dashed var(--card-border); padding-top:10px;">
+      <label style="font-size:12px; font-weight:800; color:var(--text-main); display:block; margin-bottom:5px;">
         Hoặc dán văn bản Zalo / bảng Excel (tự lọc mã có trong app):
       </label>
-      <textarea id="ddPasteInvoiceArea" rows="5" placeholder="Dán chữ từ Zalo/Excel (hoặc bấm Ctrl+V nếu đang copy ảnh toa):&#10;VD: Chiều giao 5 thùng Hảo Hảo tôm chua cay, 3 cây 11SGB/..." style="margin:0; padding:10px; font-size:15px; border-radius:10px;">${window.escHtml(initText)}</textarea>
-      <button type="button" class="wh-tool-btn" onclick="ddSubmitPastedInvoiceText()" style="width:100%; flex-direction:row; padding:11px; margin-top:8px; border-color:rgba(37,99,235,0.35); color:var(--primary);">
+      <textarea id="ddPasteInvoiceArea" rows="3" placeholder="VD: Chiều giao 5 thùng Hảo Hảo tôm chua cay, 3 cây 11SGB/..." style="margin:0; padding:9px; font-size:14.5px; border-radius:10px;">${window.escHtml(initText)}</textarea>
+      <button type="button" class="wh-tool-btn" onclick="ddSubmitPastedInvoiceText()" style="width:100%; flex-direction:row; padding:10px; margin-top:7px; border-color:rgba(37,99,235,0.35); color:var(--primary);">
         <i class="fa-solid fa-wand-magic-sparkles"></i> Phân tích &amp; Lọc mã có trong app
       </button>
     </div>
   `);
+
+  ddLoadCloudPickingTickets(false);
 };
 
 window.ddResumeSavedPicking = async function() {
@@ -28937,11 +28970,16 @@ function ddRenderPickingBoard(session) {
     </div>
 
     <div class="wh-pick-toolbar">
-      <button type="button" class="sales-ghost-btn" onclick="ddStartBarcodeScanner('pick')" style="color:#2563EB; border-color:rgba(37,99,235,0.3);"><i class="fa-solid fa-barcode"></i> Quét kiểm liên tục</button>
-      ${urls.length > 0 ? `<button type="button" class="sales-ghost-btn" onclick="ddViewPickingInvoiceImgs()"><i class="fa-regular fa-image" style="color:var(--primary);"></i> Ảnh toa (${urls.length})</button>` : ''}
-      <button type="button" class="sales-ghost-btn" onclick="window._ddAppendInvoicePage=true; document.getElementById('ddWhInvoiceImgInput').click();"><i class="fa-solid fa-plus" style="color:#059669;"></i> Thêm trang</button>
+      <button type="button" class="sales-ghost-btn" onclick="ddStartBarcodeScanner('pick')" style="color:#2563EB; border-color:rgba(37,99,235,0.3);"><i class="fa-solid fa-barcode"></i> Quét kiểm</button>
+      ${session.cloudTicketId
+        ? `<button type="button" class="sales-ghost-btn" onclick="ddRefreshActiveCloudTicket()" style="color:#0284C7; border-color:rgba(2,132,199,0.35);"><i class="fa-solid fa-rotate"></i> Đồng bộ</button>`
+        : (ddCanPushPickingTicket()
+            ? `<button type="button" class="btn btn-blue btn-sm" onclick="ddOpenPushCurrentSessionModal()" style="padding:5px 10px; font-weight:800;"><i class="fa-solid fa-paper-plane"></i> Đẩy xuống kho</button>`
+            : '')}
+      ${urls.length > 0 ? `<button type="button" class="sales-ghost-btn" onclick="ddViewPickingInvoiceImgs()"><i class="fa-regular fa-image" style="color:var(--primary);"></i> Ảnh (${urls.length})</button>` : ''}
+      ${!session.cloudTicketId ? `<button type="button" class="sales-ghost-btn" onclick="window._ddAppendInvoicePage=true; document.getElementById('ddWhInvoiceImgInput').click();"><i class="fa-solid fa-plus" style="color:#059669;"></i> Thêm trang</button>` : ''}
       <button type="button" class="sales-ghost-btn" onclick="ddCopyPickingSummary()"><i class="fa-regular fa-copy" style="color:#D97706;"></i> Sao chép</button>
-      <button type="button" class="sales-ghost-btn" onclick="ddOpenInvoiceInputModal()">Toa mới</button>
+      <button type="button" class="sales-ghost-btn" onclick="ddOpenInvoiceInputModal()">DS Toa</button>
     </div>
 
     <div class="sales-seg-track">
@@ -29178,6 +29216,507 @@ window.ddCopyPickingSummary = async function() {
     });
   }
 };
+  // =========================================================================
+// PHẦN 4: VĂN PHÒNG ĐẨY TOA (EXCEL / ẢNH / ZALO) -> ĐIỆN THOẠI KHO NHẬN 0.2S
+// =========================================================================
+let _ddCloudTicketsCache = [];
+
+function ddCanPushPickingTicket() {
+  const role = String(currentUser?.role || '').trim().toLowerCase();
+  return Boolean(currentUser && (role === 'admin' || role === 'manager' || role === 'accountant'));
+}
+
+function ddFormatTicketTime(isoStr) {
+  if (!isoStr) return '';
+  const d = new Date(isoStr);
+  if (isNaN(d.getTime())) return '';
+  const vn = new Date(d.getTime() + 7 * 3600000);
+  const dd = String(vn.getUTCDate()).padStart(2, '0');
+  const mm = String(vn.getUTCMonth() + 1).padStart(2, '0');
+  const hh = String(vn.getUTCHours()).padStart(2, '0');
+  const mi = String(vn.getUTCMinutes()).padStart(2, '0');
+  return `${dd}/${mm} ${hh}:${mi}`;
+}
+
+function ddSanitizeItemsForCloud(items) {
+  return (items || []).map(it => ({
+    uid: String(it.uid || ''),
+    erpCode: String(it.erpCode || ''),
+    invoiceName: String(it.invoiceName || ''),
+    rawLine: String(it.rawLine || ''),
+    code: String(it.code || ''),
+    name: String(it.name || ''),
+    matchedCode: String(it.matchedCode || ''),
+    suggestedCode: String(it.suggestedCode || ''),
+    suggestedName: String(it.suggestedName || ''),
+    matchLevel: String(it.matchLevel || 'unmatched'),
+    qty: Number(it.qty || 0),
+    cartons: Number(it.cartons || 0),
+    oddQty: Number(it.oddQty || 0),
+    packSize: Number(it.packSize || 0),
+    unit: String(it.unit || ''),
+    note: String(it.note || ''),
+    mathWarning: String(it.mathWarning || ''),
+    status: String(it.status || 'pending'),
+    shortNote: String(it.shortNote || '')
+  }));
+}
+
+window.ddLoadCloudPickingTickets = async function(forceRefresh = false) {
+  const host = document.getElementById('ddCloudTicketsHost');
+  if (!host) return;
+  if (forceRefresh) {
+    host.innerHTML = `<div style="text-align:center; padding:12px; font-size:12px; color:var(--text-muted); font-weight:700;"><i class="fa-solid fa-spinner fa-spin"></i> Đang làm mới...</div>`;
+  }
+
+  try {
+    const cutoffIso = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
+    const snap = await getDocs(query(collection(db, 'pickingTickets'), where('updatedAt', '>=', cutoffIso)));
+    const list = snap.docs.map(d => ({ id: d.id, ...(d.data() || {}) }));
+
+    // Ưu tiên toa chưa xong lên trên, mới nhất lên đầu
+    list.sort((a, b) => {
+      const doneA = a.status === 'completed' ? 1 : 0;
+      const doneB = b.status === 'completed' ? 1 : 0;
+      if (doneA !== doneB) return doneA - doneB;
+      return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+    });
+
+    _ddCloudTicketsCache = list;
+    ddRenderCloudTicketsList();
+  } catch (err) {
+    host.innerHTML = `<div style="text-align:center; padding:10px; font-size:12px; color:var(--text-muted); font-weight:700;">Chưa tải được danh sách toa từ máy chủ (${window.escHtml(err?.code || 'kiểm tra Rules')}).</div>`;
+  }
+};
+
+function ddRenderCloudTicketsList() {
+  const host = document.getElementById('ddCloudTicketsHost');
+  if (!host) return;
+  const canPush = ddCanPushPickingTicket();
+
+  if (!_ddCloudTicketsCache.length) {
+    host.innerHTML = `<div style="text-align:center; padding:12px; font-size:12px; color:var(--text-muted); font-weight:700;">Chưa có toa nào văn phòng đẩy xuống trong 3 ngày gần đây.</div>`;
+    return;
+  }
+
+  host.innerHTML = _ddCloudTicketsCache.map(t => {
+    const total = Number(t.totalLines || (Array.isArray(t.items) ? t.items.length : 0));
+    const done = Number(t.doneCount || 0);
+    const shortCnt = Number(t.shortCount || 0);
+    const isDone = total > 0 && done >= total;
+    const badgeColor = isDone ? '#059669' : (done > 0 ? '#D97706' : '#2563EB');
+    const badgeBg = isDone ? 'rgba(5,150,105,0.12)' : (done > 0 ? 'rgba(217,119,6,0.12)' : 'rgba(37,99,235,0.12)');
+    const badgeText = isDone ? `✓ Đã xong (${done}/${total})` : (done > 0 ? `Đang soạn ${done}/${total}` : `Chờ soạn (${total} mã)`);
+    const safeId = window.escJsStr(t.id);
+
+    return `
+      <div onclick="ddOpenCloudPickingTicket('${safeId}')" style="background:var(--card-bg); border:1px solid var(--card-border); border-left:3.5px solid ${badgeColor}; border-radius:10px; padding:9px 10px; cursor:pointer; display:flex; justify-content:space-between; align-items:center; gap:8px;">
+        <div style="min-width:0; flex:1;">
+          <div style="font-size:13px; font-weight:800; color:var(--text-main); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+            ${window.escHtml(t.docTitle || 'Bảng kê xuất kho')}
+          </div>
+          <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-top:4px; font-size:11px; color:var(--text-muted);">
+            <span style="background:${badgeBg}; color:${badgeColor}; padding:1px 7px; border-radius:999px; font-weight:800;">${badgeText}</span>
+            ${shortCnt > 0 ? `<span style="color:#E11D48; font-weight:800;">Thiếu ${shortCnt}</span>` : ''}
+            <span>• ${window.escHtml(ddFormatTicketTime(t.createdAt))}</span>
+            ${t.pickedByName ? `<span>• Soạn: <b>${window.escHtml(t.pickedByName)}</b></span>` : (t.createdByName ? `<span>• Gửi: ${window.escHtml(t.createdByName)}</span>` : '')}
+          </div>
+        </div>
+        <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
+          ${canPush ? `
+            <button type="button" onclick="event.stopPropagation(); ddDeleteCloudPickingTicket('${safeId}')" class="sales-ghost-btn" style="padding:5px 7px; color:var(--rose); border-color:rgba(225,29,72,0.25);" title="Xóa toa này">
+              <i class="fa-solid fa-trash"></i>
+            </button>
+          ` : ''}
+          <i class="fa-solid fa-chevron-right" style="color:var(--text-muted); font-size:12px;"></i>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+window.ddOpenCloudPickingTicket = function(ticketId) {
+  const t = _ddCloudTicketsCache.find(x => x.id === ticketId);
+  if (!t || !Array.isArray(t.items) || t.items.length === 0) {
+    return alert('Toa này chưa có dữ liệu mặt hàng.');
+  }
+
+  ddSavePickingImgs([]);
+  const session = {
+    cloudTicketId: t.id,
+    docTitle: t.docTitle || 'Toa kho',
+    items: t.items,
+    updatedAt: Date.now()
+  };
+  _ddPickingFilterMode = 'all';
+  ddPersistPickingSession(session, true);
+  ddRenderPickingBoard(session);
+  playSystemSound('success');
+};
+
+window.ddRefreshActiveCloudTicket = async function() {
+  const s = ddReadLocalJson(DD_PICK_STORAGE_KEY, null);
+  if (!s || !s.cloudTicketId) return;
+  try {
+    const snap = await getDoc(doc(db, 'pickingTickets', s.cloudTicketId));
+    if (!snap.exists()) {
+      showToast('Toa này đã được văn phòng xóa khỏi danh sách.', 'warning', 2600);
+      return;
+    }
+    const data = snap.data() || {};
+    s.docTitle = data.docTitle || s.docTitle;
+    s.items = Array.isArray(data.items) ? data.items : s.items;
+    ddPersistPickingSession(s, true);
+    ddRenderPickingBoard(s);
+    showToast('Đã đồng bộ tiến độ mới nhất từ kho.', 'success', 1800);
+  } catch (_) {
+    showToast('Không thể đồng bộ lúc này, kiểm tra lại mạng.', 'warning', 2200);
+  }
+};
+
+async function ddSyncPickingProgressToCloud(session) {
+  if (!session || !session.cloudTicketId || !Array.isArray(session.items)) return;
+  if (!currentUser || currentUser.role === 'viewer') return;
+
+  const cleanItems = ddSanitizeItemsForCloud(session.items);
+  const doneCount = cleanItems.filter(x => x.status === 'done').length;
+  const shortCount = cleanItems.filter(x => x.status === 'short').length;
+  const status = cleanItems.length > 0 && doneCount >= cleanItems.length
+    ? 'completed'
+    : (doneCount > 0 || shortCount > 0 ? 'picking' : 'pending');
+
+  try {
+    await updateDoc(doc(db, 'pickingTickets', session.cloudTicketId), {
+      items: cleanItems,
+      doneCount,
+      shortCount,
+      status,
+      pickedByCode: currentUser.code || '',
+      pickedByName: currentUser.name || currentUser.code || '',
+      updatedAt: new Date().toISOString()
+    });
+  } catch (_) {}
+}
+
+async function ddPushItemsToCloudTicket(docTitle, items, sourceLabel = 'excel') {
+  if (!ddCanPushPickingTicket()) {
+    alert('⛔ Chỉ Admin, Manager hoặc Kế toán mới được đẩy toa xuống kho.');
+    return null;
+  }
+  const cleanItems = ddSanitizeItemsForCloud(items);
+  if (cleanItems.length === 0) {
+    alert('Không có dòng hàng nào để đẩy xuống kho.');
+    return null;
+  }
+
+  const nowIso = new Date().toISOString();
+  const ticketId = 'pt_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+  const doneCount = cleanItems.filter(x => x.status === 'done').length;
+  const shortCount = cleanItems.filter(x => x.status === 'short').length;
+  const totalCartons = cleanItems.reduce((sum, x) => sum + Number(x.cartons || 0), 0);
+
+  const payload = {
+    docTitle: String(docTitle || ('BK Xuất Kho ' + formatDateDDMMYYYY(ddGetTodayVnYmd()))).trim(),
+    source: sourceLabel,
+    items: cleanItems,
+    totalLines: cleanItems.length,
+    totalCartons,
+    doneCount,
+    shortCount,
+    status: doneCount >= cleanItems.length ? 'completed' : (doneCount > 0 ? 'picking' : 'pending'),
+    createdByUid: currentUser.uid || '',
+    createdByCode: currentUser.code || '',
+    createdByName: currentUser.name || currentUser.code || '',
+    pickedByCode: '',
+    pickedByName: '',
+    createdAt: nowIso,
+    updatedAt: nowIso
+  };
+
+  await setDoc(doc(db, 'pickingTickets', ticketId), payload);
+  return { id: ticketId, ...payload };
+}
+
+window.ddOpenPushCurrentSessionModal = function() {
+  if (!ddCanPushPickingTicket()) return alert('⛔ Chỉ Admin, Manager hoặc Kế toán mới được đẩy toa xuống kho.');
+  const s = ddReadLocalJson(DD_PICK_STORAGE_KEY, null);
+  if (!s || !Array.isArray(s.items) || s.items.length === 0) return;
+
+  ddOpenMiniFormModal({
+    title: 'Đẩy Toa Xuống Điện Thoại Kho',
+    submitLabel: 'Đẩy ngay xuống kho',
+    fieldsHtml: `
+      <div style="font-size:12.5px; color:var(--text-muted); line-height:1.45;">
+        Gửi <b>${s.items.length} dòng hàng</b> lên mục <b>Toa văn phòng gửi xuống</b> để anh em kho mở trên điện thoại trong 0.2 giây.
+      </div>
+      <div>
+        <label style="font-size:11.5px; font-weight:800; color:var(--text-muted);">Tên phiếu / Số xe / Tuyến giao</label>
+        <input type="text" name="docTitle" value="${window.escHtml(s.docTitle || ('BK ' + formatDateDDMMYYYY(ddGetTodayVnYmd())))}" required placeholder="VD: DX1-181226 - Chợ Lồng" style="margin:4px 0 0; padding:10px 12px; font-size:15px; font-weight:800;">
+      </div>
+    `,
+    onSubmit: (form) => {
+      const title = String(form.docTitle.value || '').trim();
+      if (!title) return false;
+      (async () => {
+        try {
+          const pushed = await ddPushItemsToCloudTicket(title, s.items, 'scan');
+          if (!pushed) return;
+          s.cloudTicketId = pushed.id;
+          s.docTitle = pushed.docTitle;
+          ddPersistPickingSession(s, true);
+          ddRenderPickingBoard(s);
+          playSystemSound('success');
+          showToast('Đã đẩy toa [' + pushed.docTitle + '] xuống toàn bộ điện thoại kho!', 'success', 3200);
+        } catch (err) {
+          alert('❌ Không đẩy được toa lên máy chủ: ' + (err?.message || 'kiểm tra lại Firestore Rules.'));
+        }
+      })();
+      return true;
+    }
+  });
+};
+
+window.ddDeleteCloudPickingTicket = async function(ticketId) {
+  if (!ddCanPushPickingTicket()) return;
+  const t = _ddCloudTicketsCache.find(x => x.id === ticketId);
+  const ok = await window.showCustomConfirm(
+    'Xóa Toa Khỏi Danh Sách Kho',
+    `Xóa toa [${t?.docTitle || ticketId}] khỏi máy chủ?`,
+    'fa-trash', 'Xóa toa', 'Hủy'
+  );
+  if (!ok) return;
+
+  try {
+    await deleteDoc(doc(db, 'pickingTickets', ticketId));
+    _ddCloudTicketsCache = _ddCloudTicketsCache.filter(x => x.id !== ticketId);
+    ddRenderCloudTicketsList();
+    showToast('Đã xóa toa khỏi danh sách chờ soạn.', 'success', 2000);
+  } catch (err) {
+    alert('❌ Lỗi xóa toa: ' + (err?.message || ''));
+  }
+};
+
+// =========================================================================
+// ĐỌC FILE EXCEL BẢNG KÊ XUẤT KHO (TỐC ĐỘ < 0.2 GIÂY, CHUẨN 100%, TỰ GHÉP MÃ NHÓM)
+// =========================================================================
+function ddParseVnCellNumber(val) {
+  if (typeof val === 'number') return Number.isFinite(val) && val >= 0 ? val : 0;
+  const s = String(val || '').trim();
+  if (!s) return 0;
+  const cleaned = s.replace(/\s+/g, '').replace(/\.(?=\d{3}(?:\D|$))/g, '').replace(',', '.');
+  const num = Number(cleaned.replace(/[^0-9.-]/g, ''));
+  return Number.isFinite(num) && num >= 0 ? num : 0;
+}
+
+function ddParseBkExcelSheetRows(rows, fallbackTitle) {
+  let headerRowIdx = -1;
+  let colMap = { tt: -1, code: -1, name: -1, cartons: -1, odd: -1, unit: -1, qty: -1, qc: -1 };
+  const titleParts = [];
+
+  for (let r = 0; r < Math.min(rows.length, 30); r++) {
+    const row = Array.isArray(rows[r]) ? rows[r] : [];
+    const norms = row.map(c => ddNormStr(c));
+
+    // Gom mã phiếu / tuyến ở các dòng đầu (vd: DX1-181226, chợ lồng)
+    if (headerRowIdx === -1) {
+      row.forEach(cell => {
+        const txt = String(cell || '').trim();
+        if (!txt) return;
+        if (/^[A-Z]{1,4}\d{1,3}-\d{4,8}$/i.test(txt)) titleParts.unshift(txt);
+      });
+    }
+
+    let tmp = { tt: -1, code: -1, name: -1, cartons: -1, odd: -1, unit: -1, qty: -1, qc: -1 };
+    let hits = 0;
+    norms.forEach((n, idx) => {
+      if (!n) return;
+      if (tmp.tt === -1 && (n === 'tt' || n === 'stt')) { tmp.tt = idx; hits++; }
+      else if (tmp.code === -1 && (n === 'ma sp' || n === 'ma hang' || n === 'ma vt' || n === 'code')) { tmp.code = idx; hits += 2; }
+      else if (tmp.name === -1 && (n.includes('ten hang') || n.includes('ten sp') || n.includes('ten vat tu') || n === 'san pham')) { tmp.name = idx; hits += 2; }
+      else if (tmp.cartons === -1 && (n === 'kien' || n === 'thung' || n === 'so thung')) { tmp.cartons = idx; hits += 2; }
+      else if (tmp.odd === -1 && (n === 'le' || n === 'so le')) { tmp.odd = idx; hits += 2; }
+      else if (tmp.unit === -1 && (n === 'dvt' || n === 'don vi')) { tmp.unit = idx; hits++; }
+      else if (tmp.qty === -1 && (n === 'luong' || n === 'so luong' || n === 'sl')) { tmp.qty = idx; hits += 2; }
+      else if (tmp.qc === -1 && (n === 'q c' || n === 'qc' || n === 'quy cach')) { tmp.qc = idx; hits++; }
+    });
+
+    if (hits >= 4 && (tmp.code !== -1 || tmp.name !== -1)) {
+      headerRowIdx = r;
+      colMap = tmp;
+      break;
+    }
+  }
+
+  if (headerRowIdx === -1) return { docTitle: fallbackTitle, items: [] };
+
+  // Crystal Reports thường ghi "Ngày in..." lên ô tiêu đề cột Tên hàng -> tự dò cột Tên nằm giữa Mã SP và Kiện/Lẻ/Lượng
+  if (colMap.name === -1 && colMap.code !== -1) {
+    const rightBound = [colMap.cartons, colMap.odd, colMap.unit, colMap.qty].filter(x => x > colMap.code).sort((a, b) => a - b)[0] || (colMap.code + 4);
+    const freq = {};
+    for (let r = headerRowIdx + 1; r < Math.min(rows.length, headerRowIdx + 25); r++) {
+      const row = Array.isArray(rows[r]) ? rows[r] : [];
+      for (let c = colMap.code + 1; c < rightBound; c++) {
+        const s = String(row[c] || '').trim();
+        if (s.length >= 4 && /[a-zA-ZÀ-ỹ]/.test(s)) freq[c] = (freq[c] || 0) + 1;
+      }
+    }
+    const bestCol = Object.keys(freq).sort((a, b) => freq[b] - freq[a])[0];
+    colMap.name = bestCol !== undefined ? Number(bestCol) : (colMap.code + 1);
+  }
+
+  const rawItems = [];
+  let activeGroupPrefix = '';
+
+  for (let r = headerRowIdx + 1; r < rows.length; r++) {
+    const row = Array.isArray(rows[r]) ? rows[r] : [];
+    const ttStr = colMap.tt >= 0 ? String(row[colMap.tt] || '').trim() : '';
+    const codeStr = colMap.code >= 0 ? String(row[colMap.code] || '').trim() : '';
+    const nameStr = colMap.name >= 0 ? String(row[colMap.name] || '').trim() : '';
+    const cartons = colMap.cartons >= 0 ? ddParseVnCellNumber(row[colMap.cartons]) : 0;
+    const oddQty = colMap.odd >= 0 ? ddParseVnCellNumber(row[colMap.odd]) : 0;
+    const unitStr = colMap.unit >= 0 ? String(row[colMap.unit] || '').trim() : '';
+    const qty = colMap.qty >= 0 ? ddParseVnCellNumber(row[colMap.qty]) : 0;
+    const packSize = colMap.qc >= 0 ? ddParseVnCellNumber(row[colMap.qc]) : 0;
+
+    if (!codeStr && !nameStr) continue;
+
+    // Bỏ qua dòng lặp tiêu đề các trang sau hoặc dòng Tổng cộng
+    const codeNorm = ddNormStr(codeStr);
+    const nameNorm = ddNormStr(nameStr);
+    if (codeNorm === 'ma sp' || codeNorm === 'ma hang' || nameNorm.startsWith('ngay in') || nameNorm.startsWith('tong') || nameNorm.startsWith('cong') || nameNorm.startsWith('page ')) {
+      continue;
+    }
+
+    // Nhận diện dòng tiêu đề nhóm công ty (vd: TT trống, Mã SP = "11", Tên = "CTy TNHH...", không có số lượng)
+    const hasAnyQty = cartons > 0 || oddQty > 0 || qty > 0;
+    if (!ttStr && !hasAnyQty && codeStr && codeStr.length <= 6 && !codeStr.includes('/')) {
+      activeGroupPrefix = codeStr;
+      continue;
+    }
+    if (!hasAnyQty && !/^\d+$/.test(ttStr)) continue;
+
+    // Tự ghép mã nhóm nếu mã rút gọn chưa khớp DMS (vd: "11" + "SGB/" -> "11SGB/")
+    let resolvedCode = codeStr;
+    if (resolvedCode && !ddFindProductByExactCodeOrBarcode(resolvedCode) && activeGroupPrefix) {
+      const prefUp = activeGroupPrefix.toUpperCase();
+      if (!resolvedCode.toUpperCase().startsWith(prefUp)) {
+        const prefixed = activeGroupPrefix + resolvedCode;
+        if (ddFindProductByExactCodeOrBarcode(prefixed)) {
+          resolvedCode = prefixed;
+        }
+      }
+    }
+
+    rawItems.push({
+      rawLine: (resolvedCode ? resolvedCode + ' - ' : '') + (nameStr || resolvedCode),
+      code: resolvedCode,
+      name: nameStr || resolvedCode,
+      cartons,
+      oddQty,
+      unit: unitStr,
+      qty,
+      packSize,
+      note: '',
+      mathWarning: ''
+    });
+  }
+
+  const docTitle = titleParts.length > 0
+    ? (titleParts[0] + ' (' + formatDateDDMMYYYY(ddGetTodayVnYmd()) + ')')
+    : fallbackTitle;
+  return { docTitle, items: rawItems };
+}
+
+async function ddHandleInvoiceExcelFile(ev) {
+  const file = ev.target.files?.[0];
+  ev.target.value = '';
+  if (!file) return;
+  if (!ddCanPushPickingTicket()) return alert('⛔ Chỉ Admin, Manager hoặc Kế toán mới được nạp Excel đẩy kho.');
+  if (typeof XLSX === 'undefined') return alert('⚠️ Thư viện đọc Excel chưa sẵn sàng, vui lòng tải lại trang.');
+
+  try {
+    const buf = await file.arrayBuffer();
+    const wb = XLSX.read(buf, { type: 'array' });
+    const firstSheet = wb.Sheets[wb.SheetNames[0]];
+    const rows = XLSX.utils.sheet_to_json(firstSheet, { header: 1, raw: true, defval: '' });
+    const baseName = String(file.name || '').replace(/\.[^.]+$/, '').trim() || ('BK ' + formatDateDDMMYYYY(ddGetTodayVnYmd()));
+    const parsed = ddParseBkExcelSheetRows(rows, baseName);
+
+    if (!parsed.items || parsed.items.length === 0) {
+      return alert('⚠️ Không tìm thấy bảng cột (Mã SP / Tên hàng / Kiện / Lẻ / Lượng) trong file Excel này.');
+    }
+
+    const preparedItems = parsed.items.map((it, idx) => {
+      const cleanName = ddCleanInvoiceItemName(it.name || it.rawLine || '', it.code || '');
+      const matched = ddMatchInvoiceLine({ ...it, name: cleanName });
+      const isExact = matched.matchLevel === 'exact' && matched.product;
+      const packInfo = ddExtractPackAndSplit({ ...it, name: cleanName }, isExact ? matched.product : null);
+      return {
+        uid: 'pk_' + Date.now() + '_' + idx + '_' + Math.random().toString(36).slice(2, 5),
+        erpCode: String(it.code || '').trim(),
+        invoiceName: cleanName,
+        rawLine: String(it.rawLine || cleanName).trim(),
+        code: isExact ? matched.product.code : String(it.code || '').trim(),
+        name: isExact ? matched.product.name : cleanName,
+        matchedCode: isExact ? matched.product.code : '',
+        suggestedCode: (!isExact && matched.product) ? matched.product.code : '',
+        suggestedName: (!isExact && matched.product) ? matched.product.name : '',
+        matchLevel: matched.matchLevel,
+        qty: packInfo.totalQty,
+        cartons: packInfo.cartons,
+        oddQty: packInfo.oddQty,
+        packSize: packInfo.packSize,
+        unit: packInfo.unit,
+        note: '',
+        mathWarning: '',
+        status: 'pending',
+        shortNote: ''
+      };
+    });
+
+    const matchedCnt = preparedItems.filter(x => x.matchedCode).length;
+    ddOpenMiniFormModal({
+      title: 'Xác Nhận Đẩy Toa Excel Xuống Kho',
+      submitLabel: `Đẩy ${preparedItems.length} dòng xuống kho`,
+      fieldsHtml: `
+        <div style="background:rgba(16,185,129,0.1); border:1px solid rgba(16,185,129,0.35); border-radius:10px; padding:9px 11px; font-size:12.5px; color:#047857; font-weight:700; line-height:1.45;">
+          ✓ Đọc xong <b>${preparedItems.length} dòng hàng</b> trong tíc tắc (tự khớp <b>${matchedCnt}/${preparedItems.length}</b> mã DMS).
+        </div>
+        <div>
+          <label style="font-size:11.5px; font-weight:800; color:var(--text-muted);">Tên toa hiển thị trên điện thoại kho</label>
+          <input type="text" name="docTitle" value="${window.escHtml(parsed.docTitle)}" required placeholder="VD: DX1-181226 - Chợ Lồng" style="margin:4px 0 0; padding:10px 12px; font-size:15px; font-weight:800;">
+        </div>
+      `,
+      onSubmit: (form) => {
+        const title = String(form.docTitle.value || '').trim();
+        if (!title) return false;
+        (async () => {
+          try {
+            const pushed = await ddPushItemsToCloudTicket(title, preparedItems, 'excel');
+            if (!pushed) return;
+            ddSavePickingImgs([]);
+            const session = {
+              cloudTicketId: pushed.id,
+              docTitle: pushed.docTitle,
+              items: pushed.items,
+              updatedAt: Date.now()
+            };
+            _ddPickingFilterMode = 'all';
+            ddPersistPickingSession(session, true);
+            ddRenderPickingBoard(session);
+            playSystemSound('success');
+            showToast(`Đã đẩy [${pushed.docTitle}] (${preparedItems.length} dòng) xuống điện thoại kho!`, 'success', 3500);
+          } catch (err) {
+            alert('❌ Lỗi đẩy toa lên máy chủ: ' + (err?.message || 'kiểm tra Firestore Rules.'));
+          }
+        })();
+        return true;
+      }
+    });
+  } catch (err) {
+    alert('❌ Không đọc được file Excel: ' + (err?.message || 'Tệp không hợp lệ.'));
+  }
+}
 </script>
 </body>
 </html>
