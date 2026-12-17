@@ -238,16 +238,18 @@ async function callGemini(model, apiKey, systemPrompt, userPrompt, mimeType, bas
     responseSchema
   };
 
-  // Ép mức suy luận tối thiểu trên Gemini 3.x để trả kết quả siêu tốc
+  // Ép mức suy luận tối thiểu + giải mã ảnh mức medium (giảm 50% token ảnh, giữ nguyên độ nét chữ)
   if (/^gemini-3/i.test(cleanModel)) {
     generationConfig.thinkingConfig = { thinkingLevel: 'minimal' };
+    if (base64Data) {
+      generationConfig.mediaResolution = 'MEDIA_RESOLUTION_MEDIUM';
+    }
   } else if (/^gemini-2\.5/i.test(cleanModel)) {
     generationConfig.temperature = 0;
     generationConfig.thinkingConfig = { thinkingBudget: 0 };
   } else {
     generationConfig.temperature = 0;
   }
-
   const geminiRes = await fetch(endpoint, {
     method: 'POST',
     headers: {
@@ -369,33 +371,32 @@ module.exports = async function handler(req, res) {
       userPrompt = rawText;
     } else if (mode === 'invoice') {
       systemPrompt = [
-        'OCR bảng kê xuất kho FMCG VN theo JSON {t: tiêu đề phiếu, i: [{c: Mã SP, n: Tên hàng, k: Kiện/Thùng, l: Lẻ, u: ĐVT, q: Lượng, p: Q/c}]}.',
-        '- Đọc đủ mọi dòng hàng từ trên xuống dưới; bỏ tiêu đề bảng, dòng nhóm công ty, Tổng cộng, VAT, chữ ký.',
-        '- Nếu phía trên nhóm hàng có dòng tiêu đề công ty mang mã nhóm ở cột Mã SP (vd "11" - "CTy TNHH MTV Thuốc Lá Sài Gòn") và các dòng con bên dưới ghi mã rút gọn chưa có tiền tố đó (vd "E2/", "SGB/", "SGC/"), hãy tự ghép mã nhóm vào đầu c (vd "11E2/", "11SGB/", "11SGC/").',
-        '- BỎ HOÀN TOÀN cột Giá và Thành tiền (không ghép vào n).',
-        '- Ô trống số ghi 0, dấu chấm nghìn kiểu VN ("2.000" -> 2000). Nếu tên xuống 2 dòng thì nối gọn.'
+        'OCR bảng kê kho FMCG VN theo JSON {t: tiêu đề, i: [{c: Mã SP, n: Tên hàng, k: Kiện, l: Lẻ, u: ĐVT, q: Lượng, p: Q/c}]}.',
+        '- Bỏ tiêu đề bảng, dòng nhóm công ty, Tổng cộng, VAT, Giá, Thành tiền.',
+        '- Nếu tiêu đề nhóm công ty có mã nhóm ở cột Mã SP (vd "11") và dòng con ghi mã ngắn ("E2/", "SGB/"), tự ghép thành "11E2/", "11SGB/".',
+        '- Khi đã có rõ Mã SP (c khác ""), chỉ ghi n ngắn gọn 2-3 từ đầu (để tăng tốc); chỉ ghi đủ tên khi không có Mã SP.',
+        '- Ô trống số ghi 0, dấu chấm nghìn VN ("2.000" -> 2000).'
       ].join('\n');
-      userPrompt = 'Trích xuất đủ các dòng hàng hóa trong ảnh bảng kê.';
+      userPrompt = 'Trích xuất đủ các dòng hàng.';
     } else {
       systemPrompt = [
-        'Nhận diện bao bì/thùng sản phẩm tiêu dùng VN để tìm mã trong kho.',
-        '- Đọc chính xác: brand, productName, variant, volumeOrWeight (vd 65g, 330ml, 1L), packSize, barcodeText.',
+        'Nhận diện sản phẩm tiêu dùng VN để tìm mã trong kho.',
+        '- Đọc chính xác: brand, productName, variant, volumeOrWeight, packSize, barcodeText.',
         '- packType: "thung" nếu là thùng carton/kiện lớn, "le" nếu là gói/chai/lon/hộp lẻ, không rõ ghi "unknown".',
-        '- keywords: 5-8 từ khóa ngắn gồm thương hiệu, vị, dung tích, viết tắt phổ biến.'
+        '- keywords: 5-8 từ khóa ngắn gồm thương hiệu, vị, dung tích, viết tắt.'
       ].join('\n');
-      userPrompt = 'Nhận diện sản phẩm trong ảnh.';
+      userPrompt = 'Nhận diện sản phẩm.';
     }
 
     const schema = mode === 'product' ? PRODUCT_SCHEMA : INVOICE_SCHEMA;
     const maxTokens = mode === 'product' ? 1024 : 8192;
 
-    // Ưu tiên Gemini 3.5 Flash-Lite (nhanh nhất, hỗ trợ thinkingLevel minimal), tự chuyển model dự phòng nếu bận
-    const modelsToTry = Array.from(new Set([
-      process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
+    // Gọi thẳng model nhanh nhất, không bị trễ bởi biến GEMINI_MODEL cũ
+    const modelsToTry = [
       'gemini-3.5-flash-lite',
       'gemini-3.1-flash-lite',
       'gemini-3.6-flash'
-    ].filter(Boolean)));
+    ];
 
     let parsed = null;
     let lastErr = null;
