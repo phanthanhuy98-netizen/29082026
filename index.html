@@ -27701,18 +27701,21 @@ function ddCompressTempImageForAi(file, maxSide = 1000, quality = 0.72) {
   });
 }
 
-async function ddCallAiScanEndpoint(mode, imageBase64) {
+async function ddCallAiScanEndpoint(mode, payloadData) {
+  const reqBody = mode === 'text'
+    ? { mode: 'text', rawText: String(payloadData || '') }
+    : { mode, imageBase64: payloadData };
   const resp = await fetch('/api/ai-scan', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       'X-DMS-Client': 'dms-daidong-web'
     },
-    body: JSON.stringify({ mode, imageBase64 })
+    body: JSON.stringify(reqBody)
   });
   const json = await resp.json().catch(() => null);
   if (!resp.ok || !json || !json.ok) {
-    throw new Error(json?.error || ('Không nhận diện được ảnh (mã ' + resp.status + ').'));
+    throw new Error(json?.error || ('Không xử lý được dữ liệu (mã ' + resp.status + ').'));
   }
   return json.data;
 }
@@ -27959,11 +27962,13 @@ function ddExtractPackAndSplit(it, prodObj) {
   let oddQty = Number(it.oddQty || 0);
   const rawQty = Number(String(it.qty || 0).replace(/\.(?=\d{3}\b)/g, '').replace(',', '.')) || 0;
   const uNorm = ddNormStr(it.unit || '');
-  const isLargeUnit = ['thung', 'kien', 'bao', 'ket', 'th'].includes(uNorm);
+  const isLargeUnit = ['thung', 'kien', 'bao', 'ket', 'th', 'thg'].includes(uNorm);
 
   let totalQty = rawQty;
   if (cartons > 0 || oddQty > 0) {
-    if (totalQty <= 0 && packSize > 1) totalQty = cartons * packSize + oddQty;
+    if (packSize > 1 && (totalQty <= 0 || (oddQty === 0 && totalQty === cartons))) {
+      totalQty = Math.round((cartons * packSize + oddQty) * 100) / 100;
+    }
   } else if (isLargeUnit) {
     cartons = rawQty;
     oddQty = 0;
@@ -27975,39 +27980,62 @@ function ddExtractPackAndSplit(it, prodObj) {
     oddQty = rawQty > 0 ? rawQty : 1;
   }
 
+  const baseUnit = isLargeUnit && prodObj?.dvt ? prodObj.dvt : String(it.unit || prodObj?.dvt || '').trim();
+
   return {
     packSize: packSize > 1 ? packSize : 0,
     cartons: cartons > 0 ? cartons : 0,
     oddQty: oddQty > 0 ? oddQty : 0,
-    totalQty: totalQty > 0 ? totalQty : (cartons > 0 ? cartons : 1)
+    totalQty: totalQty > 0 ? totalQty : (cartons > 0 ? cartons : 1),
+    unit: baseUnit
   };
 }
 
 function ddMatchInvoiceLine(line) {
+  // 1. Khớp trực tiếp theo cột Mã SP / Mã vạch
   const erpCode = String(line.code || '').trim();
   if (erpCode) {
     const exact = ddFindProductByExactCodeOrBarcode(erpCode);
     if (exact) return { product: exact, matchLevel: 'exact' };
   }
 
+  // 2. Dò mã sản phẩm thật (chứa chữ số) xuất hiện ngay trong tên / câu chat (vd: "3 cây 11SGB/")
+  const inlineRawTokens = String((line.name || '') + ' ' + (line.rawLine || '')).split(/\s+/);
+  for (let i = 0; i < inlineRawTokens.length; i++) {
+    const t0 = inlineRawTokens[i].trim();
+    if (!t0 || !/\d/.test(t0)) continue;
+    const hit0 = ddFindProductByExactCodeOrBarcode(t0);
+    if (hit0) return { product: hit0, matchLevel: 'exact' };
+    const t1 = t0.replace(/^[\[(]+|[,:;.)\]]+$/g, '');
+    if (t1 && t1 !== t0) {
+      const hit1 = ddFindProductByExactCodeOrBarcode(t1);
+      if (hit1) return { product: hit1, matchLevel: 'exact' };
+    }
+  }
+
+  // 3. Khớp chính xác theo tên chuẩn hoặc tên tự học (aliases)
   const cleanName = ddCleanInvoiceItemName(line.name || line.rawLine || '', erpCode);
   const cleanNorm = ddNormForMatch(cleanName);
   if (cleanNorm) {
     for (const entry of productIndexMap.values()) {
+      const p = entry.product;
+      if (!isProductAllowedByCompanyDvt(p)) continue;
+      if (ddNormForMatch(p.name || '') === cleanNorm) return { product: p, matchLevel: 'exact' };
       const aliases = entry.aliases || [];
-      if (aliases.some(a => ddNormForMatch(a) === cleanNorm)) {
-        return { product: entry.product, matchLevel: 'exact' };
-      }
+      if (aliases.some(a => ddNormForMatch(a) === cleanNorm)) return { product: p, matchLevel: 'exact' };
     }
   }
 
+  // 4. So khớp thông minh theo từ đặc trưng + dung tích/khối lượng + ưu tiên đúng ĐVT
   const words = Array.from(new Set(cleanNorm.split(' ').filter(t => t.length >= 2 && !DD_SEARCH_STOPWORDS.has(t))));
   const alphaWords = words.filter(t => /^[a-z]+$/.test(t) && !['mi','dau','nuoc','bot','banh','keo','sua'].includes(t));
   const digitWords = words.filter(t => /\d/.test(t));
   if (alphaWords.length === 0) return { product: null, matchLevel: 'unmatched' };
 
+  const wantCarton = Number(line.cartons || 0) > 0 || ['thung', 'kien', 'th', 'thg'].includes(ddNormStr(line.unit || ''));
   let best = null;
   let bestScore = 0;
+
   for (const entry of productIndexMap.values()) {
     const p = entry.product;
     if (!isProductAllowedByCompanyDvt(p)) continue;
@@ -28015,27 +28043,35 @@ function ddMatchInvoiceLine(line) {
 
     let alphaHits = 0;
     let alphaScore = 0;
+    let matchedChars = 0;
     alphaWords.forEach(w => {
       if (hay.includes(w)) {
         alphaHits++;
+        matchedChars += w.length;
         alphaScore += (w.length >= 5 ? 3 : 2);
       }
     });
 
     const minAlphaNeed = alphaWords.length >= 2 ? 2 : 1;
-    if (alphaHits < minAlphaNeed || (alphaHits / alphaWords.length) < 0.5) continue;
+    if (alphaHits < minAlphaNeed || (alphaHits / alphaWords.length) < 0.55 || matchedChars < 4) continue;
 
     let digitScore = 0;
     digitWords.forEach(d => { if (hay.includes(d)) digitScore += 2; });
 
-    const totalScore = alphaScore + digitScore;
+    let unitBonus = 0;
+    const dvtNorm = ddNormStr(p.dvt || '');
+    const isCartonProd = ['thung', 'kien'].includes(dvtNorm) || String(p.code || '').endsWith('/');
+    if (wantCarton && isCartonProd) unitBonus = 1;
+    else if (!wantCarton && !isCartonProd) unitBonus = 0.5;
+
+    const totalScore = alphaScore + digitScore + unitBonus;
     if (totalScore > bestScore) {
       bestScore = totalScore;
       best = p;
     }
   }
 
-  if (best && bestScore >= 5) return { product: best, matchLevel: 'fuzzy' };
+  if (best && bestScore >= 4.5) return { product: best, matchLevel: 'fuzzy' };
   return { product: null, matchLevel: 'unmatched' };
 }
 
@@ -28093,11 +28129,15 @@ function ddCreatePickingSession(rawItems, docTitle, previewUrl, appendToExisting
   ddRenderPickingBoard(session);
 }
 
-window.ddOpenInvoiceInputModal = function() {
+let _ddLastPastedRawText = '';
+let _ddPastedPreviewState = null;
+
+window.ddOpenInvoiceInputModal = function(keepPastedText = false) {
   ddEnsureHiddenFileInputs();
   const saved = ddReadLocalJson(DD_PICK_STORAGE_KEY, null);
   const hasSaved = Boolean(saved && Array.isArray(saved.items) && saved.items.length > 0);
   const doneCnt = hasSaved ? saved.items.filter(x => x.status === 'done').length : 0;
+  const initText = keepPastedText ? (_ddLastPastedRawText || '') : '';
 
   ddOpenWarehouseModal('<i class="fa-solid fa-clipboard-list" style="color:#059669;"></i> Soạn Hàng Theo Toa', `
     ${hasSaved ? `
@@ -28119,11 +28159,11 @@ window.ddOpenInvoiceInputModal = function() {
 
     <div style="border-top:1px dashed var(--card-border); padding-top:12px;">
       <label style="font-size:12.5px; font-weight:800; color:var(--text-main); display:block; margin-bottom:6px;">
-        Hoặc dán danh sách từ Zalo / Excel (mỗi dòng 1 món):
+        Hoặc dán tin nhắn Zalo / bảng Excel bất kỳ (tự lọc mã có trong app):
       </label>
-      <textarea id="ddPasteInvoiceArea" rows="5" placeholder="Ví dụ:&#10;Mì Kokomi Tôm chua cay 30gói - 6 thùng&#10;Mì Omachi Sườn hầm 30gói - 7 thùng" style="margin:0; padding:10px; font-size:15px; border-radius:10px;"></textarea>
+      <textarea id="ddPasteInvoiceArea" rows="5" placeholder="Dán tự do tin nhắn Zalo, bảng Excel hay ghi chú đều hiểu:&#10;VD: Chiều giao 5 thùng Hảo Hảo tôm chua cay, 3 cây 11SGB/, 2t Omachi sườn hầm..." style="margin:0; padding:10px; font-size:15px; border-radius:10px;">${window.escHtml(initText)}</textarea>
       <button type="button" class="wh-tool-btn" onclick="ddSubmitPastedInvoiceText()" style="width:100%; flex-direction:row; padding:11px; margin-top:8px; border-color:rgba(37,99,235,0.35); color:var(--primary);">
-        <i class="fa-solid fa-list-check"></i> Tạo danh sách soạn hàng
+        <i class="fa-solid fa-wand-magic-sparkles"></i> Phân tích &amp; Lọc mã có trong app
       </button>
     </div>
   `);
@@ -28144,68 +28184,313 @@ window.ddClearSavedPicking = async function() {
   ddOpenInvoiceInputModal();
 };
 
-window.ddSubmitPastedInvoiceText = function() {
-  const raw = String(document.getElementById('ddPasteInvoiceArea')?.value || '');
-  const rawLines = raw.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
-  if (rawLines.length === 0) return alert('Vui lòng dán danh sách hàng hóa.');
+// Bộ phân tích dự phòng khi mất mạng (lọc bỏ lời chào/SĐT/địa chỉ, hiểu số đứng trước & sau)
+function ddLocalFallbackParseText(raw) {
+  const noiseRe = /^(chào|chao|alo|cảm\s*ơn|cam\s*on|thanks|tổng|tong\s*cong|cộng|cong|thành\s*tiền|chiết\s*khấu|vat|sđt|sdt|địa\s*chỉ|dia\s*chi|giao\s*(trước|sau|lúc|chiều|sáng)|stk|ngân\s*hàng|stt\b|tt\b)/i;
+  const segments = raw
+    .split(/\r?\n/)
+    .flatMap(l => l.includes('\t') ? [l] : l.split(/\s*[;,]\s*/))
+    .map(x => x.replace(/^\s*(?:\[\d{1,2}:\d{2}[^\]]*\]|\d{1,3}[.)]|[-•*+])\s*/, '').trim())
+    .filter(x => x.length >= 2 && !noiseRe.test(x) && !/^(0|\+84)\d{8,10}$/.test(x.replace(/[\s.-]/g, '')));
 
-  const skipHeaderRe = /^(stt|tt|tổng\s*cộng|tong\s*cong|cộng|cong|thành\s*tiền|thanh\s*tien|chiết\s*khấu|vat|ghi\s*chú|đơn\s*hàng|phiếu\s*xuất)\b/i;
-  const parsed = [];
-
-  rawLines.forEach(origLine => {
-    const cleanLine = origLine.replace(/^\s*(?:\d{1,3}[.)]|[-•*+])\s+/, '').trim();
-    if (!cleanLine || skipHeaderRe.test(cleanLine)) return;
-
-    if (cleanLine.includes('\t')) {
-      const cols = cleanLine.split('\t').map(c => c.trim()).filter(Boolean);
+  const out = [];
+  segments.forEach(line => {
+    if (line.includes('\t')) {
+      const cols = line.split('\t').map(c => c.trim()).filter(Boolean);
       if (cols.length >= 2) {
         const revIdx = [...cols].reverse().findIndex(c => /^\d+(?:[.,]\d+)?$/.test(c));
         const qtyIdx = revIdx > -1 ? (cols.length - 1 - revIdx) : -1;
         const qty = qtyIdx > -1 ? Number(cols[qtyIdx].replace(',', '.')) : 1;
         const unit = (qtyIdx > -1 && cols[qtyIdx + 1]) ? cols[qtyIdx + 1] : '';
-        const headCols = qtyIdx > -1 ? cols.slice(0, qtyIdx) : cols;
-        const code = headCols.length >= 2 && /^[A-Za-z0-9._/+-]{2,16}$/.test(headCols[0]) && /\d/.test(headCols[0]) ? headCols[0] : '';
-        const name = code ? headCols.slice(1).join(' ') : headCols.join(' ');
-        parsed.push({ rawLine: cleanLine, code, name, qty: qty > 0 ? qty : 1, unit, note: '' });
+        const head = qtyIdx > -1 ? cols.slice(0, qtyIdx) : cols;
+        const code = head.length >= 2 && /\d/.test(head[0]) && head[0].length <= 16 ? head[0] : '';
+        out.push({ rawLine: line, code, name: code ? head.slice(1).join(' ') : head.join(' '), qty: qty > 0 ? qty : 1, unit, cartons: 0, oddQty: 0, packSize: 0, note: '' });
         return;
       }
     }
 
-    const sepMatch = cleanLine.match(/(?:[-–—x×*:,]|sl\s*:?)\s*(\d+(?:[.,]\d+)?)\s*(thùng|thung|kiện|kien|lốc|loc|chai|can|gói|goi|hộp|hop|lon|cây|cay|bịch|bich|cái|cai|kg|lít|lit|th)?\s*$/i);
-    if (sepMatch) {
-      const head = cleanLine.slice(0, sepMatch.index).trim();
-      const cm = head.match(/^([A-Za-z0-9._/+-]{2,16})\s+(.+)$/);
-      parsed.push({
-        rawLine: cleanLine,
-        code: cm && /\d/.test(cm[1]) ? cm[1] : '',
-        name: cm && /\d/.test(cm[1]) ? cm[2] : head,
-        qty: Number(sepMatch[1].replace(',', '.')) || 1,
-        unit: sepMatch[2] || '',
-        note: ''
-      });
+    // Số lượng đứng TRƯỚC tên hàng (vd: "5 thùng hảo hảo", "3 cây 11SGB/", "2t omachi")
+    const leadM = line.match(/^(?:lấy|lay|cho|giao|đặt|dat)?\s*(\d+(?:[.,]\d+)?)\s*(thùng|thung|kiện|kien|thg|th|t|cây|cay|lốc|loc|chai|can|gói|goi|hộp|hop|lon|bịch|bich|túi|tui)\s+(.+)$/i);
+    if (leadM) {
+      const q = Number(leadM[1].replace(',', '.')) || 1;
+      const u = leadM[2];
+      const isThung = /^(thùng|thung|kiện|kien|thg|th|t)$/i.test(u);
+      out.push({ rawLine: line, code: '', name: leadM[3].trim(), cartons: isThung ? q : 0, oddQty: isThung ? 0 : q, qty: q, unit: isThung ? 'thùng' : u, packSize: 0, note: '' });
       return;
     }
 
-    const packTailMatch = cleanLine.match(/\s+(\d+(?:[.,]\d+)?)\s*(thùng|thung|kiện|kien|lốc|loc|chai|can|gói|goi|hộp|hop|lon|cây|cay|bịch|bich|cái|cai|th)\s*$/i);
-    if (packTailMatch) {
-      const head = cleanLine.slice(0, packTailMatch.index).trim();
-      const cm = head.match(/^([A-Za-z0-9._/+-]{2,16})\s+(.+)$/);
-      parsed.push({
-        rawLine: cleanLine,
-        code: cm && /\d/.test(cm[1]) ? cm[1] : '',
-        name: cm && /\d/.test(cm[1]) ? cm[2] : head,
-        qty: Number(packTailMatch[1].replace(',', '.')) || 1,
-        unit: packTailMatch[2] || '',
-        note: ''
-      });
+    // Số lượng đứng SAU tên hàng (vd: "11SGB/ - 3 cây", "Hảo hảo x 5 thùng")
+    const tailM = line.match(/^(.+?)(?:[-–—x×*:,]|\s+sl\s*:?|\s+)\s*(\d+(?:[.,]\d+)?)\s*(thùng|thung|kiện|kien|thg|th|t|cây|cay|lốc|loc|chai|can|gói|goi|hộp|hop|lon|bịch|bich|túi|tui)?\s*$/i);
+    if (tailM && tailM[1].trim().length >= 2) {
+      const q = Number(tailM[2].replace(',', '.')) || 1;
+      const u = tailM[3] || '';
+      const isThung = /^(thùng|thung|kiện|kien|thg|th|t)$/i.test(u);
+      out.push({ rawLine: line, code: '', name: tailM[1].trim(), cartons: isThung ? q : 0, oddQty: isThung ? 0 : q, qty: q, unit: isThung ? 'thùng' : u, packSize: 0, note: '' });
       return;
     }
 
-    parsed.push({ rawLine: cleanLine, code: '', name: cleanLine, qty: 1, unit: '', note: '', mathWarning: 'Chưa nhận diện được số lượng từ dòng chữ' });
+    out.push({ rawLine: line, code: '', name: line, cartons: 0, oddQty: 1, qty: 1, unit: '', packSize: 0, note: '' });
+  });
+  return { docTitle: '', items: out };
+}
+
+window.ddSubmitPastedInvoiceText = async function() {
+  const raw = String(document.getElementById('ddPasteInvoiceArea')?.value || '').trim();
+  if (!raw) return alert('Vui lòng dán văn bản hoặc danh sách hàng hóa.');
+  _ddLastPastedRawText = raw;
+
+  ddOpenWarehouseModal('<i class="fa-solid fa-wand-magic-sparkles" style="color:var(--primary);"></i> Đang Phân Tích Văn Bản', `
+    <div style="text-align:center; padding:34px 12px; color:var(--text-muted); font-weight:700; line-height:1.6;">
+      <i class="fa-solid fa-spinner fa-spin fa-2x" style="color:var(--primary); margin-bottom:10px;"></i><br>
+      Đang bóc tách mặt hàng, loại bỏ nội dung rác &amp; lọc đúng mã có trong app...
+    </div>
+  `);
+
+  let parsed = null;
+  let usedFallback = false;
+  try {
+    parsed = await ddCallAiScanEndpoint('text', raw);
+  } catch (_) {
+    usedFallback = true;
+    parsed = ddLocalFallbackParseText(raw);
+  }
+
+  const rawItems = Array.isArray(parsed?.items) ? parsed.items : [];
+  if (rawItems.length === 0) {
+    ddOpenWarehouseModal('<i class="fa-solid fa-circle-info" style="color:#D97706;"></i> Không Tìm Thấy Hàng Hóa', `
+      <div style="font-size:13px; color:var(--text-muted); line-height:1.5; margin-bottom:14px;">
+        Không tìm thấy dòng hàng hóa nào hợp lệ trong đoạn văn bản vừa dán. Vui lòng kiểm tra lại nội dung.
+      </div>
+      <button type="button" class="btn btn-blue" style="width:100%; justify-content:center; padding:11px;" onclick="ddOpenInvoiceInputModal(true)">Quay lại sửa văn bản</button>
+    `);
+    return;
+  }
+
+  const previewItems = rawItems.map((it, idx) => {
+    const cleanName = ddCleanInvoiceItemName(it.name || it.rawLine || '', it.code || '');
+    const matched = ddMatchInvoiceLine({ ...it, name: cleanName });
+    const hasAppMatch = Boolean(matched.product);
+    const packInfo = ddExtractPackAndSplit({ ...it, name: cleanName }, matched.product || null);
+
+    return {
+      idx,
+      rawText: String(it.rawLine || cleanName).trim(),
+      erpCode: String(it.code || '').trim(),
+      invoiceName: cleanName,
+      product: matched.product || null,
+      matchLevel: matched.matchLevel, // 'exact' | 'fuzzy' | 'unmatched'
+      selected: hasAppMatch,          // CHỈ tự tích chọn mã CÓ TRONG APP
+      cartons: packInfo.cartons,
+      oddQty: packInfo.oddQty,
+      qty: packInfo.totalQty,
+      packSize: packInfo.packSize,
+      unit: packInfo.unit,
+      note: String(it.note || '').trim(),
+      mathWarning: String(it.mathWarning || '').trim()
+    };
   });
 
-  if (parsed.length === 0) return alert('Không đọc được dòng hàng hóa hợp lệ.');
-  ddCreatePickingSession(parsed, 'Toa văn bản (' + formatDateDDMMYYYY(ddGetTodayVnYmd()) + ')', '', false);
+  _ddPastedPreviewState = {
+    docTitle: parsed?.docTitle || ('Toa dán (' + formatDateDDMMYYYY(ddGetTodayVnYmd()) + ')'),
+    usedFallback,
+    showSkipped: false,
+    items: previewItems
+  };
+  ddRenderPastedPreviewModal();
+};
+
+function ddRenderPastedPreviewModal() {
+  const st = _ddPastedPreviewState;
+  if (!st) return;
+
+  const matchedItems = st.items.filter(x => Boolean(x.product));
+  const unmatchedItems = st.items.filter(x => !x.product);
+  const selectedCount = st.items.filter(x => x.selected && x.product).length;
+
+  const subHeadHtml = `
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; font-size:12.5px; font-weight:800;">
+      <span>Khớp trong app: <b style="color:#059669;">${matchedItems.length} mã</b> • Tự lọc bỏ ngoài kho: <b style="color:var(--text-muted);">${unmatchedItems.length}</b></span>
+      <button type="button" class="sales-ghost-btn" style="padding:4px 9px; font-size:11.5px;" onclick="ddOpenInvoiceInputModal(true)">Sửa văn bản</button>
+    </div>
+    ${st.usedFallback ? `<div style="font-size:11.5px; color:#D97706; margin-top:4px; font-weight:700;">Đang dùng bộ lọc cục bộ (không kết nối AI).</div>` : ''}
+  `;
+
+  const matchedHtml = matchedItems.length > 0 ? matchedItems.map(item => {
+    const p = item.product;
+    const thumb = typeof window.getProductImage === 'function' ? window.getProductImage(p.code) : '';
+    const qInfo = ddFormatPickQtyText(item);
+    const isExact = item.matchLevel === 'exact';
+    return `
+      <div class="wh-pick-card" style="border-left-color:${item.selected ? (isExact ? '#10B981' : '#2563EB') : '#CBD5E1'}; opacity:${item.selected ? '1' : '0.55'};">
+        <div style="display:flex; align-items:flex-start; gap:9px;">
+          <input type="checkbox" ${item.selected ? 'checked' : ''} onchange="ddTogglePastedPreviewItem(${item.idx}, this.checked)" style="width:19px; height:19px; margin:2px 0 0; -webkit-appearance:checkbox; appearance:auto; flex-shrink:0; cursor:pointer;">
+          ${thumb
+            ? `<img class="wh-pick-thumb" src="${thumb}" style="width:44px; height:44px;">`
+            : `<div class="wh-pick-thumb-empty" style="width:44px; height:44px;"><i class="fa-solid fa-box"></i></div>`}
+          <div style="flex:1; min-width:0;">
+            <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap; margin-bottom:2px;">
+              <span style="background:rgba(16,185,129,0.12); color:#047857; padding:1px 7px; border-radius:5px; font-size:11px; font-weight:800;">${window.escHtml(p.code)}</span>
+              <span style="font-size:10.5px; font-weight:700; color:${isExact ? '#059669' : '#2563EB'};">${isExact ? '✓ Khớp chuẩn' : '✓ Khớp tên app'}</span>
+            </div>
+            <div class="wh-pick-name">${window.escHtml(p.name || '')}</div>
+            <div class="wh-pick-sub">Văn bản: ${window.escHtml(item.rawText)}</div>
+          </div>
+        </div>
+        <div class="wh-pick-qty-bar" style="margin-top:7px;">
+          <span class="wh-pick-qty-main">${window.escHtml(qInfo.mainText)}</span>
+          <div style="display:flex; gap:6px; align-items:center;">
+            ${qInfo.metaText ? `<span class="wh-pick-qty-meta">${window.escHtml(qInfo.metaText)}</span>` : ''}
+            <button type="button" class="sales-ghost-btn" style="padding:3px 8px; font-size:11px;" onclick="ddEditPastedPreviewQty(${item.idx})">Sửa SL</button>
+            <button type="button" class="sales-ghost-btn" style="padding:3px 8px; font-size:11px; color:var(--primary);" onclick="ddReassignPastedPreviewItem(${item.idx})">Đổi mã</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }).join('') : `
+    <div style="background:rgba(217,119,6,0.08); border:1px dashed rgba(217,119,6,0.45); border-radius:12px; padding:16px; text-align:center; font-size:13px; color:#B45309; font-weight:700; margin-bottom:10px;">
+      Không có dòng nào tự khớp với mã hàng đang có trong app. Bạn có thể mở mục bên dưới để chọn mã thủ công nếu cần.
+    </div>
+  `;
+
+  const skippedHtml = unmatchedItems.length > 0 ? `
+    <div style="margin-top:10px; border:1px dashed var(--card-border); border-radius:11px; overflow:hidden; background:var(--bg-dark);">
+      <button type="button" onclick="ddTogglePastedSkippedList()" style="width:100%; background:none; border:none; padding:10px 12px; display:flex; justify-content:space-between; align-items:center; color:var(--text-muted); font-size:12.5px; font-weight:800; cursor:pointer; font-family:inherit;">
+        <span><i class="fa-solid fa-filter-circle-xmark"></i> Đã tự lọc bỏ ${unmatchedItems.length} dòng không có trong app</span>
+        <span>${st.showSkipped ? 'Thu gọn ▲' : 'Xem / Gắn mã ▼'}</span>
+      </button>
+      ${st.showSkipped ? `
+        <div style="padding:0 10px 10px; display:flex; flex-direction:column; gap:6px;">
+          ${unmatchedItems.map(item => `
+            <div style="background:var(--card-bg); border:1px solid var(--card-border); border-radius:9px; padding:8px 10px; display:flex; justify-content:space-between; align-items:center; gap:8px;">
+              <div style="min-width:0; flex:1;">
+                <div style="font-size:12.5px; font-weight:700; color:var(--text-main); word-break:break-word;">${window.escHtml(item.invoiceName || item.rawText)}</div>
+                <div style="font-size:11px; color:var(--text-muted);">SL đọc được: ${window.escHtml(ddFormatPickQtyText(item).mainText)}</div>
+              </div>
+              <button type="button" class="sales-ghost-btn" style="padding:5px 9px; font-size:11.5px; color:var(--primary); flex-shrink:0;" onclick="ddReassignPastedPreviewItem(${item.idx})">
+                <i class="fa-solid fa-link"></i> Chọn mã app
+              </button>
+            </div>
+          `).join('')}
+        </div>
+      ` : ''}
+    </div>
+  ` : '';
+
+  const footerBtnHtml = `
+    <div style="margin-top:12px; padding-top:10px; border-top:1px solid var(--card-border); display:flex; gap:8px;">
+      <button type="button" class="btn" style="flex:1; justify-content:center; padding:11px;" onclick="ddOpenInvoiceInputModal(true)">Quay lại</button>
+      <button type="button" class="btn btn-green" ${selectedCount === 0 ? 'disabled' : ''} style="flex:2; justify-content:center; padding:11px; font-weight:800; opacity:${selectedCount === 0 ? '0.5' : '1'};" onclick="ddConfirmPastedPreview()">
+        <i class="fa-solid fa-check-double"></i> Đưa ${selectedCount} mã vào soạn toa
+      </button>
+    </div>
+  `;
+
+  ddOpenWarehouseModal(
+    '<i class="fa-solid fa-list-check" style="color:#059669;"></i> Duyệt Mã Hàng Khớp Trong App',
+    matchedHtml + skippedHtml + footerBtnHtml,
+    { isFullscreen: true, subHeadHtml }
+  );
+}
+
+window.ddTogglePastedPreviewItem = function(idx, checked) {
+  const it = _ddPastedPreviewState?.items?.find(x => x.idx === idx);
+  if (it) it.selected = Boolean(checked);
+  ddRenderPastedPreviewModal();
+};
+
+window.ddTogglePastedSkippedList = function() {
+  if (!_ddPastedPreviewState) return;
+  _ddPastedPreviewState.showSkipped = !_ddPastedPreviewState.showSkipped;
+  ddRenderPastedPreviewModal();
+};
+
+window.ddEditPastedPreviewQty = function(idx) {
+  const it = _ddPastedPreviewState?.items?.find(x => x.idx === idx);
+  if (!it) return;
+  ddOpenMiniFormModal({
+    title: 'Điều chỉnh số lượng',
+    submitLabel: 'Cập nhật',
+    fieldsHtml: `
+      <div style="font-size:12.5px; font-weight:700; color:var(--text-muted);">${window.escHtml(it.product?.name || it.invoiceName)}</div>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+        <div>
+          <label style="font-size:11.5px; font-weight:800; color:var(--text-muted);">Số Thùng / Kiện</label>
+          <input type="number" min="0" step="1" name="cartons" value="${it.cartons || 0}" style="margin:4px 0 0; padding:10px; font-size:16px; font-weight:800;">
+        </div>
+        <div>
+          <label style="font-size:11.5px; font-weight:800; color:var(--text-muted);">Số Lẻ (${window.escHtml(it.unit || 'đv')})</label>
+          <input type="number" min="0" step="1" name="oddQty" value="${it.oddQty || 0}" style="margin:4px 0 0; padding:10px; font-size:16px; font-weight:800;">
+        </div>
+      </div>
+    `,
+    onSubmit: (form) => {
+      const c = Math.max(0, Number(form.cartons.value) || 0);
+      const o = Math.max(0, Number(form.oddQty.value) || 0);
+      if (c === 0 && o === 0) { alert('Vui lòng nhập ít nhất số Thùng hoặc số Lẻ.'); return false; }
+      it.cartons = c;
+      it.oddQty = o;
+      it.qty = it.packSize > 1 ? (c * it.packSize + o) : (c + o);
+      it.mathWarning = '';
+      ddRenderPastedPreviewModal();
+    }
+  });
+};
+
+window.ddReassignPastedPreviewItem = function(idx) {
+  const it = _ddPastedPreviewState?.items?.find(x => x.idx === idx);
+  if (!it) return;
+  window.ddOpenProductPickerOverlay('Chọn đúng mã sản phẩm trong app', it.invoiceName || it.rawText || '', async (p) => {
+    it.product = p;
+    it.matchLevel = 'exact';
+    it.selected = true;
+    const packInfo = ddExtractPackAndSplit({ ...it, name: it.invoiceName }, p);
+    it.packSize = packInfo.packSize;
+    it.cartons = packInfo.cartons;
+    it.oddQty = packInfo.oddQty;
+    it.qty = packInfo.totalQty;
+    it.unit = packInfo.unit || p.dvt || it.unit;
+    if (ddCanManageProductCodes()) {
+      await ddSaveLearnedMeta(p.code, { barcode: it.erpCode || '', alias: it.invoiceName || '' });
+    }
+    ddRenderPastedPreviewModal();
+  });
+};
+
+window.ddConfirmPastedPreview = function() {
+  const st = _ddPastedPreviewState;
+  if (!st) return;
+  const chosen = st.items.filter(x => x.selected && x.product);
+  if (chosen.length === 0) return alert('Chưa chọn mã hàng nào để đưa vào toa.');
+
+  const sessionItems = chosen.map((it, i) => ({
+    uid: 'pk_' + Date.now() + '_' + i + '_' + Math.random().toString(36).slice(2, 5),
+    erpCode: it.erpCode,
+    invoiceName: it.invoiceName,
+    rawLine: it.rawText,
+    code: it.product.code,
+    name: it.product.name,
+    matchedCode: it.product.code,
+    suggestedCode: '',
+    suggestedName: '',
+    matchLevel: 'exact',
+    qty: it.qty,
+    cartons: it.cartons,
+    oddQty: it.oddQty,
+    packSize: it.packSize,
+    unit: it.unit || it.product.dvt || '',
+    note: it.note,
+    mathWarning: it.mathWarning,
+    status: 'pending',
+    shortNote: ''
+  }));
+
+  ddSavePickingImgs([]);
+  const session = { docTitle: st.docTitle, items: sessionItems, updatedAt: Date.now() };
+  _ddPastedPreviewState = null;
+  _ddPickingFilterMode = 'all';
+  ddPersistPickingSession(session);
+  ddRenderPickingBoard(session);
+  playSystemSound('success');
 };
 
 async function ddHandleInvoicePhotoFile(ev) {
