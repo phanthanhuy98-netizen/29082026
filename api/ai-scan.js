@@ -1,6 +1,6 @@
-// api/ai-scan.js — Vercel Serverless Function (DMS ĐẠI ĐÔNG)
-//   1) mode: "invoice" -> Đọc bảng kê xuất kho (Mã SP, Tên hàng, Kiện, Lẻ, ĐVT, Lượng, Q/c; bỏ Giá/Thành tiền)
-//   2) mode: "product" -> Đọc bao bì/thùng sản phẩm & mã vạch để gợi ý mã SP trong kho
+// api/ai-scan.js — Vercel Serverless Function (DMS ĐẠI ĐÔNG PRO)
+//   1) mode: "invoice" -> Đọc bảng kê xuất kho + Checksum toán học (Kiện × Q/c + Lẻ = Lượng)
+//   2) mode: "product" -> Nhận diện bao bì/thùng (phân biệt Thùng/Lẻ) & mã vạch
 
 function parseVnNumber(val) {
   if (typeof val === 'number') {
@@ -56,16 +56,25 @@ function normalizeInvoiceData(parsed) {
     let packSize = parseVnNumber(it.packSize);
     const unit = String(it.unit || '').trim();
     let note = String(it.note || '').trim();
+    let mathOk = true;
+    let mathWarning = '';
 
     if (packSize <= 1 && name) {
       const m = name.match(/(\d{1,3})\s*(?:gói|goi|hộp|hop|tô|to|ly|chai|lon|lốc|loc|cây|cay|bịch|bich|túi|tui)\s*(?:x|\*)/i);
       if (m) packSize = Number(m[1]) || 0;
     }
 
+    // Checksum toán học: kiểm tra chéo Kiện × Q/c + Lẻ === Lượng thay vì âm thầm ghi đè
     if (packSize > 1 && (cartons > 0 || oddQty > 0)) {
       const expected = Math.round((cartons * packSize + oddQty) * 100) / 100;
-      if (qty <= 0 || Math.abs(qty * 1000 - expected) <= 0.01 || Math.abs(qty - expected) > 0.01) {
+      if (qty <= 0) {
         qty = expected;
+      } else if (Math.abs(qty * 1000 - expected) <= 0.01) {
+        qty = expected; // Sửa lỗi dấu chấm nghìn kiểu VN (VD: 2.000 bị đọc thành 2)
+      } else if (Math.abs(qty - expected) > 0.01) {
+        mathOk = false;
+        const expr = cartons + '×' + packSize + (oddQty > 0 ? '+' + oddQty : '') + '=' + expected;
+        mathWarning = 'Lệch cột số liệu (' + expr + ' ≠ Lượng ' + qty + ') — cần đối chiếu ảnh gốc';
       }
     } else if (cartons === 0 && oddQty === 0 && qty > 0) {
       if (packSize > 1 && qty >= packSize) {
@@ -79,7 +88,9 @@ function normalizeInvoiceData(parsed) {
     if (qty <= 0 && cartons <= 0 && oddQty <= 0) {
       qty = 1;
       oddQty = 1;
-      if (!note) note = 'Chưa đọc rõ số lượng, cần xem lại ảnh gốc';
+      mathOk = false;
+      mathWarning = 'Chưa đọc rõ số lượng, cần đối chiếu ảnh gốc';
+      if (!note) note = mathWarning;
     }
 
     items.push({
@@ -91,7 +102,9 @@ function normalizeInvoiceData(parsed) {
       unit,
       qty,
       packSize: packSize > 1 ? packSize : 0,
-      note
+      note,
+      mathOk,
+      mathWarning
     });
   }
 
@@ -100,12 +113,16 @@ function normalizeInvoiceData(parsed) {
 
 function normalizeProductData(parsed) {
   const d = parsed || {};
+  const rawPackType = String(d.packType || 'unknown').toLowerCase().trim();
+  const packType = rawPackType === 'thung' || rawPackType === 'le' ? rawPackType : 'unknown';
+
   return {
     brand: String(d.brand || '').trim(),
     productName: String(d.productName || '').trim(),
     variant: String(d.variant || '').trim(),
     volumeOrWeight: String(d.volumeOrWeight || '').trim(),
     packSize: String(d.packSize || '').trim(),
+    packType,
     barcodeText: String(d.barcodeText || '').replace(/\s+/g, '').trim(),
     keywords: Array.isArray(d.keywords) ? d.keywords.map((x) => String(x || '').trim()).filter(Boolean) : [],
     summary: String(d.summary || '').trim()
@@ -129,9 +146,73 @@ function formatFriendlyGeminiError(rawMsg, statusCode) {
   return 'Không thể nhận diện ảnh: ' + msg;
 }
 
-async function callGemini(model, apiKey, systemPrompt, userPrompt, mimeType, base64Data) {
-  const cleanModel = String(model || 'gemini-3.5-flash-lite').trim();
-  const endpoint = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(cleanModel) + ':generateContent';
+const INVOICE_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    docTitle: { type: 'STRING' },
+    items: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          code: { type: 'STRING' },
+          name: { type: 'STRING' },
+          cartons: { type: 'NUMBER' },
+          oddQty: { type: 'NUMBER' },
+          unit: { type: 'STRING' },
+          qty: { type: 'NUMBER' },
+          packSize: { type: 'NUMBER' },
+          note: { type: 'STRING' }
+        },
+        required: ['code', 'name', 'cartons', 'oddQty', 'unit', 'qty', 'packSize', 'note']
+      }
+    }
+  },
+  required: ['docTitle', 'items']
+};
+
+const PRODUCT_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    brand: { type: 'STRING' },
+    productName: { type: 'STRING' },
+    variant: { type: 'STRING' },
+    volumeOrWeight: { type: 'STRING' },
+    packSize: { type: 'STRING' },
+    packType: { type: 'STRING', enum: ['thung', 'le', 'unknown'] },
+    barcodeText: { type: 'STRING' },
+    keywords: { type: 'ARRAY', items: { type: 'STRING' } },
+    summary: { type: 'STRING' }
+  },
+  required: ['brand', 'productName', 'variant', 'volumeOrWeight', 'packSize', 'packType', 'barcodeText', 'keywords', 'summary']
+};
+
+function isAllowedOrigin(req) {
+  const origin = String(req.headers.origin || '').trim();
+  const referer = String(req.headers.referer || '').trim();
+  const source = origin || referer;
+  if (!source) return true; // Cho phép same-origin trên một số WebView/PWA không gửi Origin
+
+  const customAllowed = String(process.env.ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  try {
+    const host = new URL(source).hostname.toLowerCase();
+    if (host === 'localhost' || host === '127.0.0.1' || host.endsWith('.vercel.app')) return true;
+    return customAllowed.some((allowed) => {
+      try { return new URL(allowed).hostname.toLowerCase() === host; }
+      catch (_) { return allowed.toLowerCase() === host; }
+    });
+  } catch (_) {
+    return false;
+  }
+}
+
+async function callGemini(model, apiKey, systemPrompt, userPrompt, mimeType, base64Data, responseSchema, maxOutputTokens) {
+  const cleanModel = String(model || 'gemini-2.5-flash').trim();
+  const endpoint = '[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/)' + encodeURIComponent(cleanModel) + ':generateContent';
 
   const geminiRes = await fetch(endpoint, {
     method: 'POST',
@@ -159,7 +240,9 @@ async function callGemini(model, apiKey, systemPrompt, userPrompt, mimeType, bas
       ],
       generationConfig: {
         temperature: 0.1,
-        responseMimeType: 'application/json'
+        maxOutputTokens: maxOutputTokens || 4096,
+        responseMimeType: 'application/json',
+        responseSchema
       }
     })
   });
@@ -192,9 +275,13 @@ async function callGemini(model, apiKey, systemPrompt, userPrompt, mimeType, bas
 
 module.exports = async function handler(req, res) {
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  const origin = req.headers.origin || '';
+  if (origin && isAllowedOrigin(req)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+  }
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-DMS-Client');
 
   if (req.method === 'OPTIONS') {
     return res.status(200).end();
@@ -202,6 +289,10 @@ module.exports = async function handler(req, res) {
 
   if (req.method !== 'POST') {
     return res.status(405).json({ ok: false, error: 'Phương thức yêu cầu không được hỗ trợ.' });
+  }
+
+  if (!isAllowedOrigin(req) || req.headers['x-dms-client'] !== 'dms-daidong-web') {
+    return res.status(403).json({ ok: false, error: 'Truy cập không hợp lệ.' });
   }
 
   const apiKey = process.env.GEMINI_API_KEY;
@@ -220,12 +311,15 @@ module.exports = async function handler(req, res) {
     if (!rawImage) {
       return res.status(400).json({ ok: false, error: 'Chưa có dữ liệu ảnh gửi lên.' });
     }
+    if (rawImage.length > 5_500_000) {
+      return res.status(413).json({ ok: false, error: 'Ảnh gửi lên quá nặng, vui lòng thử lại.' });
+    }
 
     let mimeType = 'image/jpeg';
     let base64Data = rawImage;
-    const match = rawImage.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+    const match = rawImage.match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,(.+)$/i);
     if (match) {
-      mimeType = match[1];
+      mimeType = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
       base64Data = match[2];
     }
 
@@ -233,65 +327,50 @@ module.exports = async function handler(req, res) {
       mode === 'invoice'
         ? [
             'Bạn là chuyên gia OCR đọc bảng kê xuất kho, toa hàng, phiếu giao hàng kho phân phối hàng tiêu dùng (FMCG) tại Việt Nam.',
-            'Nhiệm vụ: Trích xuất TẤT CẢ các dòng sản phẩm trong ảnh ra JSON chuẩn, KHÔNG BỎ SÓT dòng nào, đúng thứ tự từ trên xuống dưới.',
+            'Nhiệm vụ: Trích xuất TẤT CẢ các dòng sản phẩm trong ảnh theo đúng thứ tự từ trên xuống dưới, KHÔNG BỎ SÓT dòng nào.',
             'Quy tắc bắt buộc:',
-            '- Chỉ trả về JSON hợp lệ, không viết giải thích hay markdown.',
-            '- Bỏ qua tiêu đề bảng, dòng nhóm nhà cung cấp, dòng Tổng cộng, chiết khấu, VAT, số trang, chữ ký.',
+            '- Bỏ qua tiêu đề bảng, dòng tên nhóm nhà cung cấp, dòng Tổng cộng, chiết khấu, VAT, số trang, chữ ký.',
             '- BỎ QUA HOÀN TOÀN cột "Giá" và cột "Thành tiền". KHÔNG ghép giá tiền hay thành tiền vào trường "name".',
             '- Với bảng kê có các cột: TT | Mã SP | Tên hàng | Kiện | Lẻ | ĐVT | Lượng | Giá | Thành tiền | Q/c:',
-            '  + "code": mã ở cột Mã SP, không có thì "".',
-            '  + "name": CHỈ tên đầy đủ của hàng hóa (giữ nguyên quy cách trong tên nếu có, nối đủ nếu tên xuống 2 dòng).',
-            '  + "cartons": số ở cột Kiện / Thùng (number; ô trống ghi 0).',
-            '  + "oddQty": số ở cột Lẻ (number; ô trống ghi 0).',
-            '  + "unit": đơn vị tính ở cột ĐVT (vd: "gói", "hộp", "chai", "lốc", "thùng").',
-            '  + "qty": tổng số lượng ở cột Lượng (number; dấu chấm hàng nghìn kiểu VN như "2.000" là 2000).',
-            '  + "packSize": số ở cột Q/c (number; không có ghi 0).',
-            '- Với toa viết tay / toa không chia cột Kiện-Lẻ: nếu mua theo thùng/kiện thì điền cartons, nếu mua lẻ thì điền oddQty và qty.',
-            '- "note": để "" nếu đọc rõ; chỉ ghi chú ngắn nếu số bị mờ hoặc bị che khuất.',
-            'Cấu trúc JSON trả về:',
-            '{',
-            '  "docTitle": "Tên phiếu / khách hàng / mã chứng từ nếu thấy, không thì rỗng",',
-            '  "items": [',
-            '    { "code": "", "name": "", "cartons": 0, "oddQty": 0, "unit": "", "qty": 0, "packSize": 0, "note": "" }',
-            '  ]',
-            '}'
+            '  + code: mã ở cột Mã SP, không có thì "".',
+            '  + name: CHỈ tên đầy đủ hàng hóa (giữ nguyên quy cách trong tên nếu có, nối đủ nếu xuống 2 dòng).',
+            '  + cartons: số ở cột Kiện / Thùng (ô trống ghi 0).',
+            '  + oddQty: số ở cột Lẻ (ô trống ghi 0).',
+            '  + unit: đơn vị tính ở cột ĐVT (vd: gói, hộp, chai, lốc, thùng).',
+            '  + qty: tổng số lượng ở cột Lượng (dấu chấm hàng nghìn kiểu VN như "2.000" là 2000).',
+            '  + packSize: số ở cột Q/c (không có ghi 0).',
+            '- Với toa viết tay / toa không chia cột: mua theo thùng/kiện điền cartons, mua lẻ điền oddQty và qty.',
+            '- note: để "" nếu đọc rõ; chỉ ghi chú ngắn nếu bị mờ hoặc che khuất.'
           ].join('\n')
         : [
             'Bạn là chuyên gia nhận diện hàng tiêu dùng, thực phẩm, dầu ăn, đồ uống và thùng hàng kho tại Việt Nam.',
-            'Nhiệm vụ: Đọc kỹ chữ in trên bao bì/thùng/nhãn sản phẩm trong ảnh để tìm đúng mã hàng trong kho.',
+            'Nhiệm vụ: Đọc chính xác chữ in trên bao bì/thùng/nhãn sản phẩm để tìm đúng mã hàng trong danh mục kho.',
             'Quy tắc bắt buộc:',
-            '- Chỉ trả về JSON hợp lệ, không viết thêm giải thích.',
-            '- Ưu tiên đọc chính xác: thương hiệu, tên sản phẩm, hương vị/phân loại, dung tích/khối lượng (ml, L, g, kg), quy cách đóng thùng và dãy số mã vạch nếu thấy.',
-            '- keywords là mảng 4 đến 10 từ khóa ngắn (có dấu, không dấu, dung tích/khối lượng) để so khớp danh mục kho.',
-            'Cấu trúc JSON trả về:',
-            '{',
-            '  "brand": "thương hiệu",',
-            '  "productName": "tên đầy đủ sản phẩm",',
-            '  "variant": "hương vị / phân loại nếu có",',
-            '  "volumeOrWeight": "dung tích hoặc khối lượng nếu thấy",',
-            '  "packSize": "quy cách đóng thùng nếu thấy hoặc rỗng",',
-            '  "barcodeText": "dãy số mã vạch nếu thấy, không thì rỗng",',
-            '  "keywords": ["tu khoa 1", "tu khoa 2"],',
-            '  "summary": "mô tả ngắn 1 dòng bằng tiếng Việt về sản phẩm nhìn thấy"',
-            '}'
+            '- Đọc kỹ: thương hiệu (brand), tên sản phẩm (productName), hương vị/phân loại (variant), dung tích/khối lượng chính xác (vd: 65g, 75g, 330ml, 1L, 5L), quy cách đóng thùng (packSize) và dãy số mã vạch nếu thấy (barcodeText).',
+            '- packType: ghi "thung" nếu ảnh là nguyên thùng carton / kiện lớn / lốc lớn; ghi "le" nếu là 1 gói/chai/lon/hộp lẻ; không chắc thì "unknown".',
+            '- keywords: mảng 5 đến 10 từ khóa ngắn gồm thương hiệu, hương vị, dung tích/khối lượng và tên viết tắt phổ biến (vd: "Hảo Hảo" -> thêm "HH", "Tôm chua cay" -> thêm "TCC") để dễ khớp kho.'
           ].join('\n');
 
     const userPrompt =
       mode === 'invoice'
-        ? 'Hãy đọc toàn bộ danh sách sản phẩm cùng số Kiện, Lẻ, ĐVT, Lượng và Q/c trên bảng kê này (bỏ qua Giá và Thành tiền) theo đúng JSON.'
-        : 'Hãy nhận diện sản phẩm trong ảnh và trích xuất thông tin bao bì theo đúng cấu trúc JSON.';
+        ? 'Hãy trích xuất đầy đủ mọi dòng hàng hóa gồm Mã SP, Tên hàng, Kiện, Lẻ, ĐVT, Lượng và Q/c (bỏ Giá và Thành tiền).'
+        : 'Hãy nhận diện chính xác sản phẩm trong ảnh (phân biệt rõ thùng hay lẻ, dung tích và hương vị).';
 
-    const modelsToTry = Array.from(new Set([
-      process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
-      'gemini-2.5-flash'
-    ].filter(Boolean)));
+    const schema = mode === 'invoice' ? INVOICE_SCHEMA : PRODUCT_SCHEMA;
+    const maxTokens = mode === 'invoice' ? 8192 : 1024;
+
+    // Bảng kê nhiều cột ưu tiên model mạnh hơn để không lệch cột; tìm SP ưu tiên tốc độ
+    const modelsToTry =
+      mode === 'invoice'
+        ? Array.from(new Set(['gemini-2.5-flash', process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite'].filter(Boolean)))
+        : Array.from(new Set([process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite', 'gemini-2.5-flash'].filter(Boolean)));
 
     let parsed = null;
     let lastErr = null;
 
     for (let i = 0; i < modelsToTry.length; i++) {
       try {
-        parsed = await callGemini(modelsToTry[i], apiKey, systemPrompt, userPrompt, mimeType, base64Data);
+        parsed = await callGemini(modelsToTry[i], apiKey, systemPrompt, userPrompt, mimeType, base64Data, schema, maxTokens);
         break;
       } catch (err) {
         lastErr = err;
@@ -333,7 +412,7 @@ module.exports = async function handler(req, res) {
 module.exports.config = {
   api: {
     bodyParser: {
-      sizeLimit: '4mb'
+      sizeLimit: '5mb'
     }
   }
 };
