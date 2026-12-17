@@ -11441,6 +11441,24 @@ window.deleteAllAndImportProductsExcel = async function(e) {
 
         // 1. XÓA TOÀN BỘ DATA CŨ
         const prodSnap = await getDocs(collection(db, "products"));
+        const preservedMetaMap = new Map();
+        prodSnap.forEach((docSnap) => {
+          const oldP = docSnap.data();
+          const k = String(oldP?.code || docSnap.id || '').trim().toUpperCase();
+          if (k && ((Array.isArray(oldP?.barcodes) && oldP.barcodes.length > 0) || (Array.isArray(oldP?.aliases) && oldP.aliases.length > 0))) {
+            preservedMetaMap.set(k, {
+              barcodes: Array.isArray(oldP.barcodes) ? oldP.barcodes : [],
+              aliases: Array.isArray(oldP.aliases) ? oldP.aliases : []
+            });
+          }
+        });
+        newProductsList.forEach(p => {
+          const oldMeta = preservedMetaMap.get(String(p.code || '').trim().toUpperCase());
+          if (oldMeta) {
+            if (oldMeta.barcodes.length > 0) p.barcodes = oldMeta.barcodes;
+            if (oldMeta.aliases.length > 0) p.aliases = oldMeta.aliases;
+          }
+        });
         let batches = [];
         let currentBatch = writeBatch(db);
         let operationCount = 0;
@@ -26695,17 +26713,17 @@ function ddGetTodayVnYmd() {
 
 function ddEnsureHiddenFileInputs() {
   const specs = [
-    { id: 'ddWhBarcodeFileInput', handler: ddHandleBarcodePhotoFile },
-    { id: 'ddWhPhotoScanInput',   handler: ddHandleProductAiPhotoFile },
-    { id: 'ddWhInvoiceImgInput',  handler: ddHandleInvoicePhotoFile }
+    { id: 'ddWhBarcodeFileInput', handler: ddHandleBarcodePhotoFile, useCamera: true },
+    { id: 'ddWhPhotoScanInput',   handler: ddHandleProductAiPhotoFile, useCamera: true },
+    { id: 'ddWhInvoiceImgInput',  handler: ddHandleInvoicePhotoFile, useCamera: false }
   ];
-  specs.forEach(({ id, handler }) => {
+  specs.forEach(({ id, handler, useCamera }) => {
     if (!document.getElementById(id)) {
       const inp = document.createElement('input');
       inp.type = 'file';
       inp.id = id;
       inp.accept = 'image/*';
-      inp.setAttribute('capture', 'environment');
+      if (useCamera) inp.setAttribute('capture', 'environment');
       inp.style.display = 'none';
       inp.addEventListener('change', handler);
       document.body.appendChild(inp);
@@ -27367,17 +27385,20 @@ function ddScoreProductsByTokens(rawText) {
   const tokens = meaningful.length > 0 ? meaningful : allTokens;
   if (tokens.length === 0) return [];
 
-  const results = [];
-  for (const entry of productIndexMap.values()) {
-    const p = entry.product;
-    if (!isProductAllowedByCompanyDvt(p)) continue;
-    const hay = entry.searchableText || ddNormStr(`${p.code} ${p.name} ${p.dvt}`);
+  const tokenMatchers = tokens.map(tk => {
+    const hasDigit = /\d/.test(tk);
+    const esc = tk.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return {
+      tk,
+      hasDigit,
+      regex: hasDigit ? new RegExp(`(^|[^0-9])${esc}([^a-z0-9]|$)`) : null }; });  const results = []; for (const entry of productIndexMap.values()) { const p = entry.product; if (!isProductAllowedByCompanyDvt(p)) continue; const hay = entry.searchableText \vert{}\vert{} ddNormStr(`${p.code} ${p.name}${p.dvt}`);
     let score = 0;
     let hits = 0;
-    tokens.forEach(tk => {
-      if (hay.includes(tk)) {
+    tokenMatchers.forEach(({ tk, hasDigit, regex }) => {
+      const matched = hasDigit ? regex.test(hay) : hay.includes(tk);
+      if (matched) {
         hits++;
-        if (/\d/.test(tk)) score += 3;
+        if (hasDigit) score += 3;
         else if (tk.length >= 4) score += 2;
         else score += 1;
       }
@@ -27528,8 +27549,8 @@ function ddMatchInvoiceLine(line) {
     }
   }
 
-  const scored = ddScoreProductsByTokens(`${line.code || ''} ${line.name || ''}`);
-  if (scored.length > 0 && (scored[0].score >= 4 || (scored[0].hits >= 2 && scored[0].ratio >= 0.5))) {
+  const scored = ddScoreProductsByTokens(`${line.code \vert{}\vert{} ''}${line.name || ''}`);
+  if (scored.length > 0 && (scored[0].score >= 3 || (scored[0].hits >= 2 && scored[0].ratio >= 0.5) || (scored[0].ratio === 1 && scored[0].score >= 2))) {
     return { product: scored[0].p, matchLevel: 'fuzzy' };
   }
   return { product: null, matchLevel: 'unmatched' };
@@ -27811,7 +27832,8 @@ function ddCheckScannedProductAgainstPicking(prodObj) {
   ddPersistPickingSession(session);
   playSystemSound('success');
   triggerHaptic(35);
-  showToast(`Đúng hàng: đã tích [${prodObj.code}] ${prodObj.name}`, 'success', 2600);
+  const qtyPlain = `${item.qty}${item.unit ? ' ' + item.unit : ''}`;
+  showToast(`Đúng hàng [${prodObj.code}] — Cần lấy đủ: ${qtyPlain}`, 'success', 3400);
   ddRenderPickingBoard(session);
 }
 
