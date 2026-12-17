@@ -28177,22 +28177,13 @@ function ddMatchInvoiceLine(line) {
   return { product: null, matchLevel: 'unmatched' };
 }
 
-let _ddCloudSyncTimer = null;
-
-function ddPersistPickingSession(session, skipCloudSync = false) {
+function ddPersistPickingSession(session) {
   session.updatedAt = Date.now();
   const lightSession = { ...session };
   delete lightSession.previewUrl;
   delete lightSession.previewUrls;
   ddWriteLocalJson(DD_PICK_STORAGE_KEY, lightSession);
   window.renderWarehouseToolsBar();
-
-  if (!skipCloudSync && session.cloudTicketId) {
-    clearTimeout(_ddCloudSyncTimer);
-    _ddCloudSyncTimer = setTimeout(() => {
-      ddSyncPickingProgressToCloud(lightSession);
-    }, 350);
-  }
 }
 
 function ddCreatePickingSession(rawItems, docTitle, previewUrl, appendToExisting = false) {
@@ -28971,11 +28962,9 @@ function ddRenderPickingBoard(session) {
 
     <div class="wh-pick-toolbar">
       <button type="button" class="sales-ghost-btn" onclick="ddStartBarcodeScanner('pick')" style="color:#2563EB; border-color:rgba(37,99,235,0.3);"><i class="fa-solid fa-barcode"></i> Quét kiểm</button>
-      ${session.cloudTicketId
-        ? `<button type="button" class="sales-ghost-btn" onclick="ddRefreshActiveCloudTicket()" style="color:#0284C7; border-color:rgba(2,132,199,0.35);"><i class="fa-solid fa-rotate"></i> Đồng bộ</button>`
-        : (ddCanPushPickingTicket()
-            ? `<button type="button" class="btn btn-blue btn-sm" onclick="ddOpenPushCurrentSessionModal()" style="padding:5px 10px; font-weight:800;"><i class="fa-solid fa-paper-plane"></i> Đẩy xuống kho</button>`
-            : '')}
+      ${(!session.cloudTicketId && ddCanPushPickingTicket())
+        ? `<button type="button" class="btn btn-blue btn-sm" onclick="ddOpenPushCurrentSessionModal()" style="padding:5px 10px; font-weight:800;"><i class="fa-solid fa-paper-plane"></i> Đẩy xuống kho</button>`
+        : ''}
       ${urls.length > 0 ? `<button type="button" class="sales-ghost-btn" onclick="ddViewPickingInvoiceImgs()"><i class="fa-regular fa-image" style="color:var(--primary);"></i> Ảnh (${urls.length})</button>` : ''}
       ${!session.cloudTicketId ? `<button type="button" class="sales-ghost-btn" onclick="window._ddAppendInvoicePage=true; document.getElementById('ddWhInvoiceImgInput').click();"><i class="fa-solid fa-plus" style="color:#059669;"></i> Thêm trang</button>` : ''}
       <button type="button" class="sales-ghost-btn" onclick="ddCopyPickingSummary()"><i class="fa-regular fa-copy" style="color:#D97706;"></i> Sao chép</button>
@@ -29508,7 +29497,32 @@ function ddParseVnCellNumber(val) {
   return Number.isFinite(num) && num >= 0 ? num : 0;
 }
 
-function ddParseBkExcelSheetRows(rows, fallbackTitle) {
+function ddBuildFastProductCodeMap() {
+  const src =
+    (typeof allProducts !== 'undefined' && Array.isArray(allProducts) && allProducts.length && allProducts) ||
+    (typeof products !== 'undefined' && Array.isArray(products) && products.length && products) ||
+    (Array.isArray(window.allProducts) && window.allProducts.length && window.allProducts) ||
+    (Array.isArray(window.products) && window.products.length && window.products) ||
+    null;
+  if (!src) return null;
+  const map = new Map();
+  for (let i = 0; i < src.length; i++) {
+    const p = src[i];
+    if (!p || !p.code) continue;
+    const c = String(p.code).trim().toUpperCase();
+    if (c) map.set(c, p);
+  }
+  return map;
+}
+
+function ddParseBkExcelSheetRows(rows, fallbackTitle, fastCodeMap) {
+  const fastFind = (code) => {
+    const up = String(code || '').trim().toUpperCase();
+    if (!up) return null;
+    if (fastCodeMap) return fastCodeMap.get(up) || null;
+    return ddFindProductByExactCodeOrBarcode(up);
+  };
+
   let headerRowIdx = -1;
   let colMap = { tt: -1, code: -1, name: -1, cartons: -1, odd: -1, unit: -1, qty: -1, qc: -1 };
   const titleParts = [];
@@ -29517,12 +29531,10 @@ function ddParseBkExcelSheetRows(rows, fallbackTitle) {
     const row = Array.isArray(rows[r]) ? rows[r] : [];
     const norms = row.map(c => ddNormStr(c));
 
-    // Gom mã phiếu / tuyến ở các dòng đầu (vd: DX1-181226, chợ lồng)
     if (headerRowIdx === -1) {
       row.forEach(cell => {
         const txt = String(cell || '').trim();
-        if (!txt) return;
-        if (/^[A-Z]{1,4}\d{1,3}-\d{4,8}$/i.test(txt)) titleParts.unshift(txt);
+        if (txt && /^[A-Z]{1,4}\d{1,3}-\d{4,8}$/i.test(txt)) titleParts.unshift(txt);
       });
     }
 
@@ -29549,7 +29561,6 @@ function ddParseBkExcelSheetRows(rows, fallbackTitle) {
 
   if (headerRowIdx === -1) return { docTitle: fallbackTitle, items: [] };
 
-  // Crystal Reports thường ghi "Ngày in..." lên ô tiêu đề cột Tên hàng -> tự dò cột Tên nằm giữa Mã SP và Kiện/Lẻ/Lượng
   if (colMap.name === -1 && colMap.code !== -1) {
     const rightBound = [colMap.cartons, colMap.odd, colMap.unit, colMap.qty].filter(x => x > colMap.code).sort((a, b) => a - b)[0] || (colMap.code + 4);
     const freq = {};
@@ -29580,14 +29591,12 @@ function ddParseBkExcelSheetRows(rows, fallbackTitle) {
 
     if (!codeStr && !nameStr) continue;
 
-    // Bỏ qua dòng lặp tiêu đề các trang sau hoặc dòng Tổng cộng
     const codeNorm = ddNormStr(codeStr);
     const nameNorm = ddNormStr(nameStr);
     if (codeNorm === 'ma sp' || codeNorm === 'ma hang' || nameNorm.startsWith('ngay in') || nameNorm.startsWith('tong') || nameNorm.startsWith('cong') || nameNorm.startsWith('page ')) {
       continue;
     }
 
-    // Nhận diện dòng tiêu đề nhóm công ty (vd: TT trống, Mã SP = "11", Tên = "CTy TNHH...", không có số lượng)
     const hasAnyQty = cartons > 0 || oddQty > 0 || qty > 0;
     if (!ttStr && !hasAnyQty && codeStr && codeStr.length <= 6 && !codeStr.includes('/')) {
       activeGroupPrefix = codeStr;
@@ -29595,14 +29604,16 @@ function ddParseBkExcelSheetRows(rows, fallbackTitle) {
     }
     if (!hasAnyQty && !/^\d+$/.test(ttStr)) continue;
 
-    // Tự ghép mã nhóm nếu mã rút gọn chưa khớp DMS (vd: "11" + "SGB/" -> "11SGB/")
     let resolvedCode = codeStr;
-    if (resolvedCode && !ddFindProductByExactCodeOrBarcode(resolvedCode) && activeGroupPrefix) {
+    let exactProd = fastFind(resolvedCode);
+    if (!exactProd && resolvedCode && activeGroupPrefix) {
       const prefUp = activeGroupPrefix.toUpperCase();
       if (!resolvedCode.toUpperCase().startsWith(prefUp)) {
         const prefixed = activeGroupPrefix + resolvedCode;
-        if (ddFindProductByExactCodeOrBarcode(prefixed)) {
+        const pPref = fastFind(prefixed);
+        if (pPref) {
           resolvedCode = prefixed;
+          exactProd = pPref;
         }
       }
     }
@@ -29617,7 +29628,8 @@ function ddParseBkExcelSheetRows(rows, fallbackTitle) {
       qty,
       packSize,
       note: '',
-      mathWarning: ''
+      mathWarning: '',
+      _exactProd: exactProd || null
     });
   }
 
@@ -29634,34 +29646,67 @@ async function ddHandleInvoiceExcelFile(ev) {
   if (!ddCanPushPickingTicket()) return alert('⛔ Chỉ Admin, Manager hoặc Kế toán mới được nạp Excel đẩy kho.');
   if (typeof XLSX === 'undefined') return alert('⚠️ Thư viện đọc Excel chưa sẵn sàng, vui lòng tải lại trang.');
 
+  const t0 = performance.now();
+  showToast('Đang đọc file Excel...', 'info', 1200);
+  await new Promise(r => setTimeout(r, 15));
+
   try {
     const buf = await file.arrayBuffer();
-    const wb = XLSX.read(buf, { type: 'array' });
+    // Tắt đọc style/formula/HTML thừa để đọc file Crystal Reports nhanh gấp 5-10 lần
+    const wb = XLSX.read(buf, {
+      type: 'array',
+      cellStyles: false,
+      cellFormula: false,
+      cellHTML: false,
+      cellNF: false,
+      bookVBA: false
+    });
     const firstSheet = wb.Sheets[wb.SheetNames[0]];
     const rows = XLSX.utils.sheet_to_json(firstSheet, { header: 1, raw: true, defval: '' });
     const baseName = String(file.name || '').replace(/\.[^.]+$/, '').trim() || ('BK ' + formatDateDDMMYYYY(ddGetTodayVnYmd()));
-    const parsed = ddParseBkExcelSheetRows(rows, baseName);
+
+    const fastCodeMap = ddBuildFastProductCodeMap();
+    const parsed = ddParseBkExcelSheetRows(rows, baseName, fastCodeMap);
 
     if (!parsed.items || parsed.items.length === 0) {
       return alert('⚠️ Không tìm thấy bảng cột (Mã SP / Tên hàng / Kiện / Lẻ / Lượng) trong file Excel này.');
     }
 
+    const nowTs = Date.now();
     const preparedItems = parsed.items.map((it, idx) => {
       const cleanName = ddCleanInvoiceItemName(it.name || it.rawLine || '', it.code || '');
-      const matched = ddMatchInvoiceLine({ ...it, name: cleanName });
-      const isExact = matched.matchLevel === 'exact' && matched.product;
-      const packInfo = ddExtractPackAndSplit({ ...it, name: cleanName }, isExact ? matched.product : null);
+      let exactProd = it._exactProd;
+      let matchLevel = exactProd ? 'exact' : 'unmatched';
+      let suggestedCode = '';
+      let suggestedName = '';
+
+      // Chỉ chạy so khớp tên mờ với các dòng thực sự chưa khớp mã DMS
+      if (!exactProd) {
+        const matched = ddMatchInvoiceLine({ ...it, name: cleanName });
+        if (matched.matchLevel === 'exact' && matched.product) {
+          exactProd = matched.product;
+          matchLevel = 'exact';
+        } else {
+          matchLevel = matched.matchLevel;
+          if (matched.product) {
+            suggestedCode = matched.product.code || '';
+            suggestedName = matched.product.name || '';
+          }
+        }
+      }
+
+      const packInfo = ddExtractPackAndSplit({ ...it, name: cleanName }, exactProd);
       return {
-        uid: 'pk_' + Date.now() + '_' + idx + '_' + Math.random().toString(36).slice(2, 5),
+        uid: 'pk_' + nowTs + '_' + idx,
         erpCode: String(it.code || '').trim(),
         invoiceName: cleanName,
         rawLine: String(it.rawLine || cleanName).trim(),
-        code: isExact ? matched.product.code : String(it.code || '').trim(),
-        name: isExact ? matched.product.name : cleanName,
-        matchedCode: isExact ? matched.product.code : '',
-        suggestedCode: (!isExact && matched.product) ? matched.product.code : '',
-        suggestedName: (!isExact && matched.product) ? matched.product.name : '',
-        matchLevel: matched.matchLevel,
+        code: exactProd ? exactProd.code : String(it.code || '').trim(),
+        name: exactProd ? exactProd.name : cleanName,
+        matchedCode: exactProd ? exactProd.code : '',
+        suggestedCode,
+        suggestedName,
+        matchLevel,
         qty: packInfo.totalQty,
         cartons: packInfo.cartons,
         oddQty: packInfo.oddQty,
@@ -29674,13 +29719,15 @@ async function ddHandleInvoiceExcelFile(ev) {
       };
     });
 
+    const elapsedMs = Math.max(1, Math.round(performance.now() - t0));
     const matchedCnt = preparedItems.filter(x => x.matchedCode).length;
+
     ddOpenMiniFormModal({
       title: 'Xác Nhận Đẩy Toa Excel Xuống Kho',
       submitLabel: `Đẩy ${preparedItems.length} dòng xuống kho`,
       fieldsHtml: `
         <div style="background:rgba(16,185,129,0.1); border:1px solid rgba(16,185,129,0.35); border-radius:10px; padding:9px 11px; font-size:12.5px; color:#047857; font-weight:700; line-height:1.45;">
-          ✓ Đọc xong <b>${preparedItems.length} dòng hàng</b> trong tíc tắc (tự khớp <b>${matchedCnt}/${preparedItems.length}</b> mã DMS).
+          ✓ Đọc xong <b>${preparedItems.length} dòng</b> trong <b>${elapsedMs}ms</b> (tự khớp <b>${matchedCnt}/${preparedItems.length}</b> mã DMS).
         </div>
         <div>
           <label style="font-size:11.5px; font-weight:800; color:var(--text-muted);">Tên toa hiển thị trên điện thoại kho</label>
@@ -29702,10 +29749,10 @@ async function ddHandleInvoiceExcelFile(ev) {
               updatedAt: Date.now()
             };
             _ddPickingFilterMode = 'all';
-            ddPersistPickingSession(session, true);
+            ddPersistPickingSession(session);
             ddRenderPickingBoard(session);
             playSystemSound('success');
-            showToast(`Đã đẩy [${pushed.docTitle}] (${preparedItems.length} dòng) xuống điện thoại kho!`, 'success', 3500);
+            showToast(`Đã đẩy [${pushed.docTitle}] (${preparedItems.length} dòng) xuống điện thoại kho!`, 'success', 3200);
           } catch (err) {
             alert('❌ Lỗi đẩy toa lên máy chủ: ' + (err?.message || 'kiểm tra Firestore Rules.'));
           }
