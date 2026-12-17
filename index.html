@@ -16,6 +16,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Quicksand:wght@600;700&family=Roboto:wght@400;500;700&family=Inter:wght@400;500;600;700&family=Times+New+Roman&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" defer></script>
 
 <style>
   :root {
@@ -3036,7 +3037,26 @@ async function loadProductsFromLocalCache() {
   }
 function buildProductIndex() {
   productIndexMap.clear();
+  let learnedMap = {};
+  try {
+    learnedMap = JSON.parse(localStorage.getItem('dd_prod_learned_meta_v1') || '{}') || {};
+  } catch (_) {
+    learnedMap = {};
+  }
+
   products.forEach(p => {
+    const rawCodeUp = String(p.code || '').trim().toUpperCase();
+    const extra = learnedMap[rawCodeUp] || {};
+    const allBarcodes = Array.from(new Set([
+      ...(Array.isArray(p.barcodes) ? p.barcodes : []),
+      ...(p.barcode ? [String(p.barcode)] : []),
+      ...(Array.isArray(extra.barcodes) ? extra.barcodes : [])
+    ].map(x => String(x || '').trim()).filter(Boolean)));
+    const allAliases = Array.from(new Set([
+      ...(Array.isArray(p.aliases) ? p.aliases : []),
+      ...(Array.isArray(extra.aliases) ? extra.aliases : [])
+    ].map(x => String(x || '').trim()).filter(Boolean)));
+
     const codeNorm = removeAccents(String(p.code || '')).trim().toLowerCase();
     const codeCompact = codeNorm.replace(/[^a-z0-9]/g, '');
     const codeTokens = codeNorm.split(/[^a-z0-9]+/).filter(Boolean);
@@ -3044,8 +3064,9 @@ function buildProductIndex() {
     const nameWords = nameNorm.split(/[^a-z0-9]+/).filter(Boolean);
     const initials = nameWords.map(w => w[0]).join('');
     const dvtNorm = removeAccents(String(p.dvt || '')).trim().toLowerCase();
-    const searchableText = `${codeNorm} ${nameNorm} ${dvtNorm}`;
-    const compactText = `${codeCompact} ${nameNorm.replace(/[^a-z0-9]/g, '')}`;
+    const extraNorm = removeAccents([...allBarcodes, ...allAliases].join(' ')).trim().toLowerCase();
+    const searchableText = `${codeNorm} ${nameNorm} ${dvtNorm} ${extraNorm}`.trim();
+    const compactText = `${codeCompact} ${nameNorm.replace(/[^a-z0-9]/g, '')} ${extraNorm.replace(/[^a-z0-9]/g, '')}`;
 
     productIndexMap.set(p.id || p.code, {
       product: p,
@@ -3055,6 +3076,8 @@ function buildProductIndex() {
       nameNorm,
       nameWords,
       initials,
+      barcodes: allBarcodes,
+      aliases: allAliases,
       searchableText,
       compactText
     });
@@ -5669,18 +5692,31 @@ window.filterTabProducts = function(val) {
           </div>
         </div>
 
-        ${canEditImg ? `
-          <div style="display:flex; gap:6px; justify-content:flex-end; border-top:1px dashed var(--card-border); padding-top:8px;">
-            <button type="button" class="sales-ghost-btn" onclick="triggerUploadProductImage('${p.code}')" style="color:var(--primary);">
-              <i class="fa-solid fa-camera"></i> ${prodImg ? 'Đổi ảnh' : 'Gắn ảnh SP'}
-            </button>
-            ${prodImg ? `
-              <button type="button" class="sales-ghost-btn" onclick="deleteProductImage('${p.code}')" style="color:var(--rose); border-color:rgba(225,29,72,0.28);">
-                <i class="fa-solid fa-trash"></i> Xóa ảnh
+        ${(() => {
+          const bcs = typeof window.ddGetProductBarcodes === 'function' ? window.ddGetProductBarcodes(p.code) : [];
+          const bcHtml = bcs.length > 0
+            ? `<div style="display:flex; gap:4px; flex-wrap:wrap; align-items:center;">${bcs.map(b => `<span style="background:rgba(14,165,233,0.1); color:#0369A1; border:1px solid rgba(14,165,233,0.28); padding:1px 7px; border-radius:6px; font-size:11px; font-weight:800;"><i class="fa-solid fa-barcode"></i> ${window.escHtml(b)}</span>`).join('')}</div>`
+            : '';
+          const safeCodeJs = window.escJsStr(p.code || '');
+          return `
+            ${bcHtml}
+            <div style="display:flex; gap:6px; justify-content:flex-end; flex-wrap:wrap; border-top:1px dashed var(--card-border); padding-top:8px;">
+              <button type="button" class="sales-ghost-btn" onclick="ddStartBarcodeScanner('bind', '${safeCodeJs}')" style="color:#0284C7;">
+                <i class="fa-solid fa-barcode"></i> ${bcs.length > 0 ? 'Thêm mã vạch' : 'Gắn mã vạch'}
               </button>
-            ` : ''}
-          </div>
-        ` : ''}
+              ${canEditImg ? `
+                <button type="button" class="sales-ghost-btn" onclick="triggerUploadProductImage('${safeCodeJs}')" style="color:var(--primary);">
+                  <i class="fa-solid fa-camera"></i> ${prodImg ? 'Đổi ảnh' : 'Gắn ảnh SP'}
+                </button>
+                ${prodImg ? `
+                  <button type="button" class="sales-ghost-btn" onclick="deleteProductImage('${safeCodeJs}')" style="color:var(--rose); border-color:rgba(225,29,72,0.28);">
+                    <i class="fa-solid fa-trash"></i> Xóa ảnh
+                  </button>
+                ` : ''}
+              ` : ''}
+            </div>
+          `;
+        })()}
       </div>
     `;
   }).join('') : `<div style="grid-column:1 / -1; text-align:center; padding:16px; color:var(--text-muted); background:var(--card-bg); border-radius:10px;">Không tìm thấy vật tư phù hợp.</div>`;
@@ -8970,9 +9006,10 @@ ${activeVisitedStore ? `
         </div>
 
         <div class="sogoc-filter-card" style="margin-bottom:10px;">
+          <div id="tabProdWarehouseToolsBar" style="display:grid; grid-template-columns:repeat(3, 1fr); gap:6px;"></div>
           <div id="tabProdImgFilterBar"></div>
           <div style="position:relative; display:flex; align-items:center;">
-            <input type="text" id="tabProdSearchInput" placeholder="🔍 Gõ nhanh mã hoặc tên vật tư để tìm kiếm..." oninput="debounceFilterTabProducts(this.value)" value="${(window._tabProdRawKey || '').replace(/"/g, '&quot;')}" autocomplete="off" autocapitalize="none" style="margin:0; padding:12px 40px 12px 14px; font-size: var(--font-size-search-input);">
+            <input type="text" id="tabProdSearchInput" placeholder="🔍 Gõ nhanh mã, mã vạch hoặc tên vật tư..." oninput="debounceFilterTabProducts(this.value)" value="${(window._tabProdRawKey || '').replace(/"/g, '&quot;')}" autocomplete="off" autocapitalize="none" style="margin:0; padding:12px 40px 12px 14px; font-size: var(--font-size-search-input);">
             <button type="button" onclick="const inp=document.getElementById('tabProdSearchInput'); if(inp){inp.value=''; filterTabProducts(''); inp.focus();}" style="position:absolute; right:10px; background:none; border:none; font-size:18px; color:var(--text-muted); cursor:pointer; padding:6px;" title="Xóa nhanh">✖</button>
           </div>
         </div>
@@ -8981,6 +9018,7 @@ ${activeVisitedStore ? `
         <small id="tabPrdSearchHint" style="color:var(--text-muted); font-weight:700; display:block; margin-top:6px;"></small>
       `;
       setTimeout(() => {
+        if (typeof window.renderWarehouseToolsBar === 'function') window.renderWarehouseToolsBar();
         if (typeof window.renderTabProdImgFilterBar === 'function') window.renderTabProdImgFilterBar();
         filterTabProducts(window._tabProdRawKey || '');
       }, 30);
@@ -26426,6 +26464,1258 @@ window.executeBulkProductImagesUpload = async function() {
   } catch (err) {
     if (btn) { btn.disabled = false; window.updateBulkProdImgActionBtn(); }
     alert("⛔ Lỗi tải ảnh hàng loạt: " + err.message);
+  }
+};
+  // =========================================================================
+// MODULE 3: KHO THÔNG MINH (QUÉT MÃ 3 LỚP + TỰ HỌC + AI TOP 5 + SOẠN TOA)
+// =========================================================================
+const DD_PICK_STORAGE_KEY = 'dd_picking_session_v2';
+const DD_LEARN_STORAGE_KEY = 'dd_prod_learned_meta_v1';
+
+let _ddHtml5QrInstance = null;
+let _ddNativeStream = null;
+let _ddNativeRaf = null;
+let _ddScanMode = 'search';       // 'search' | 'bind' | 'pick'
+let _ddScanBindCode = '';
+let _ddProductPickerCallback = null;
+let _ddPickingFilterMode = 'all'; // 'all' | 'remain' | 'short' | 'unmatched'
+
+function ddReadLocalJson(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch (_) {
+    return fallback;
+  }
+}
+
+function ddWriteLocalJson(key, val) {
+  try {
+    localStorage.setItem(key, JSON.stringify(val));
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function ddNormStr(str) {
+  return removeAccents(String(str || ''))
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function ddEnsureHiddenFileInputs() {
+  const specs = [
+    { id: 'ddWhBarcodeFileInput', handler: ddHandleBarcodePhotoFile },
+    { id: 'ddWhPhotoScanInput',   handler: ddHandleProductAiPhotoFile },
+    { id: 'ddWhInvoiceImgInput',  handler: ddHandleInvoicePhotoFile }
+  ];
+  specs.forEach(({ id, handler }) => {
+    if (!document.getElementById(id)) {
+      const inp = document.createElement('input');
+      inp.type = 'file';
+      inp.id = id;
+      inp.accept = 'image/*';
+      inp.setAttribute('capture', 'environment');
+      inp.style.display = 'none';
+      inp.addEventListener('change', handler);
+      document.body.appendChild(inp);
+    }
+  });
+}
+
+window.ddGetProductBarcodes = function(prodCode) {
+  const codeUp = String(prodCode || '').trim().toUpperCase();
+  if (!codeUp) return [];
+  const learnedMap = ddReadLocalJson(DD_LEARN_STORAGE_KEY, {});
+  const extra = learnedMap[codeUp] || {};
+  const p = products.find(x => String(x.code || '').trim().toUpperCase() === codeUp);
+  return Array.from(new Set([
+    ...(Array.isArray(p?.barcodes) ? p.barcodes : []),
+    ...(p?.barcode ? [String(p.barcode)] : []),
+    ...(Array.isArray(extra.barcodes) ? extra.barcodes : [])
+  ].map(x => String(x || '').trim()).filter(Boolean)));
+};
+
+window.ddGetProductAliases = function(prodCode) {
+  const codeUp = String(prodCode || '').trim().toUpperCase();
+  if (!codeUp) return [];
+  const learnedMap = ddReadLocalJson(DD_LEARN_STORAGE_KEY, {});
+  const extra = learnedMap[codeUp] || {};
+  const p = products.find(x => String(x.code || '').trim().toUpperCase() === codeUp);
+  return Array.from(new Set([
+    ...(Array.isArray(p?.aliases) ? p.aliases : []),
+    ...(Array.isArray(extra.aliases) ? extra.aliases : [])
+  ].map(x => String(x || '').trim()).filter(Boolean)));
+};
+
+// Lưu tự học 2 lớp: Tức thì vào máy (localStorage) + Đồng bộ đám mây (Firestore nếu là Admin/Manager)
+async function ddSaveLearnedMeta(prodCode, { barcode = '', alias = '' }) {
+  const codeUp = String(prodCode || '').trim().toUpperCase();
+  if (!codeUp) return;
+
+  const map = ddReadLocalJson(DD_LEARN_STORAGE_KEY, {});
+  if (!map[codeUp]) map[codeUp] = { barcodes: [], aliases: [] };
+  let changed = false;
+
+  const cleanBc = String(barcode || '').trim();
+  if (cleanBc && !map[codeUp].barcodes.includes(cleanBc)) {
+    map[codeUp].barcodes.push(cleanBc);
+    changed = true;
+  }
+
+  const cleanAlias = String(alias || '').trim();
+  if (cleanAlias && cleanAlias.length >= 2 && !map[codeUp].aliases.includes(cleanAlias)) {
+    map[codeUp].aliases.push(cleanAlias);
+    changed = true;
+  }
+
+  if (changed) ddWriteLocalJson(DD_LEARN_STORAGE_KEY, map);
+
+  const prodObj = products.find(p => String(p.code || '').trim().toUpperCase() === codeUp);
+  if (prodObj) {
+    prodObj.barcodes = window.ddGetProductBarcodes(codeUp);
+    prodObj.aliases = window.ddGetProductAliases(codeUp);
+  }
+
+  buildProductIndex();
+  saveProductsToLocalCache(products).catch(() => {});
+
+  // Nếu là Admin/Manager -> đồng bộ luôn lên Firestore để toàn công ty cùng dùng
+  if (changed && currentUser && (currentUser.role === 'admin' || currentUser.role === 'manager')) {
+    try {
+      const nowIso = new Date().toISOString();
+      await setDoc(doc(db, "products", codeUp), {
+        barcodes: prodObj ? prodObj.barcodes : map[codeUp].barcodes,
+        aliases: prodObj ? prodObj.aliases : map[codeUp].aliases,
+        updatedAt: nowIso
+      }, { merge: true });
+      const newVer = Date.now();
+      localStorage.setItem("productsVersion", newVer);
+      localStorage.setItem("dms_last_sync_products", nowIso);
+      setDoc(doc(db, "systemMeta", "version"), { productsVersion: newVer }, { merge: true }).catch(() => {});
+    } catch (_) {
+      // Vẫn hoạt động bình thường qua cache máy nếu Rules giới hạn ghi
+    }
+  }
+
+  if (currentTab === 'productsAdmin' && typeof filterTabProducts === 'function') {
+    filterTabProducts();
+  }
+}
+
+window.renderWarehouseToolsBar = function() {
+  ddEnsureHiddenFileInputs();
+  const bar = document.getElementById('tabProdWarehouseToolsBar');
+  if (!bar) return;
+
+  const savedPick = ddReadLocalJson(DD_PICK_STORAGE_KEY, null);
+  const totalPick = Array.isArray(savedPick?.items) ? savedPick.items.length : 0;
+  const donePick = totalPick > 0 ? savedPick.items.filter(x => x.status === 'done').length : 0;
+  const pickBadge = totalPick > 0
+    ? `<span style="background:rgba(255,255,255,0.24); padding:1px 6px; border-radius:999px; font-size:10.5px; font-weight:900;">${donePick}/${totalPick}</span>`
+    : '';
+
+  bar.innerHTML = `
+    <button type="button" class="btn btn-blue" onclick="ddStartBarcodeScanner('search')" style="justify-content:center; padding:10px 6px; font-size:12.5px; font-weight:800; border-radius:10px;">
+      <i class="fa-solid fa-barcode"></i> Quét mã
+    </button>
+    <button type="button" class="btn btn-amber" onclick="ddTriggerProductAiPhoto()" style="justify-content:center; padding:10px 6px; font-size:12.5px; font-weight:800; border-radius:10px;">
+      <i class="fa-solid fa-camera"></i> Chụp tìm SP
+    </button>
+    <button type="button" class="btn btn-green" onclick="ddOpenInvoiceInputModal()" style="justify-content:center; padding:10px 6px; font-size:12.5px; font-weight:800; border-radius:10px;">
+      <i class="fa-solid fa-clipboard-list"></i> Soạn Toa ${pickBadge}
+    </button>
+  `;
+};
+
+// Dừng triệt để mọi luồng camera (chống treo camera trên iPhone & Vivo)
+window.ddStopAllScanners = async function() {
+  if (_ddNativeRaf) {
+    cancelAnimationFrame(_ddNativeRaf);
+    _ddNativeRaf = null;
+  }
+  if (_ddNativeStream) {
+    try { _ddNativeStream.getTracks().forEach(t => t.stop()); } catch (_) {}
+    _ddNativeStream = null;
+  }
+  if (_ddHtml5QrInstance) {
+    const inst = _ddHtml5QrInstance;
+    _ddHtml5QrInstance = null;
+    try { await inst.stop(); } catch (_) {}
+    try { inst.clear(); } catch (_) {}
+  }
+};
+
+window.ddCloseWarehouseModal = async function() {
+  await window.ddStopAllScanners();
+  window.closeDynamicModal();
+  window.renderWarehouseToolsBar();
+};
+
+function ddOpenWarehouseModal(titleHtml, bodyHtml, isFullscreen = false) {
+  const mc = document.getElementById('dynamicModalContainer');
+  if (!mc) return;
+  const contentClass = isFullscreen ? 'modal-content fullscreen-modal' : 'modal-content';
+  const extraStyle = isFullscreen
+    ? 'max-width:760px; padding:14px !important;'
+    : 'max-width:600px; width:96%; max-height:90vh; padding:16px; border-radius:16px;';
+
+  mc.innerHTML = `
+    <div class="modal" style="display:flex; z-index:999999;" onclick="if(event.target===this) ddCloseWarehouseModal()">
+      <div class="${contentClass}" style="${extraStyle} display:flex; flex-direction:column;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; border-bottom:1px solid var(--card-border); padding-bottom:10px; margin-bottom:10px; flex-shrink:0;">
+          <h3 style="font-size:15.5px; font-weight:900; color:var(--primary); margin:0; display:flex; align-items:center; gap:7px;">${titleHtml}</h3>
+          <button type="button" class="sales-ghost-btn" onclick="ddCloseWarehouseModal()" style="color:var(--rose); border-color:rgba(225,29,72,0.28); font-weight:800;">✖ Đóng</button>
+        </div>
+        <div id="ddWhModalScrollBody" style="flex:1; overflow-y:auto; -webkit-overflow-scrolling:touch; padding-right:2px;">
+          ${bodyHtml}
+        </div>
+      </div>
+    </div>
+  `;
+  mc.classList.remove('hidden');
+}
+
+function ddFilterProductsTabByKeyword(keyword) {
+  const inp = document.getElementById('tabProdSearchInput');
+  if (inp) {
+    inp.value = keyword;
+    window._tabProdImgFilter = 'all';
+    if (typeof window.renderTabProdImgFilterBar === 'function') window.renderTabProdImgFilterBar();
+    if (typeof filterTabProducts === 'function') filterTabProducts(keyword);
+  }
+}
+
+function ddFindProductByExactCodeOrBarcode(rawCode) {
+  const clean = String(rawCode || '').trim();
+  const cleanLower = clean.toLowerCase();
+  if (!cleanLower) return null;
+
+  for (const entry of productIndexMap.values()) {
+    const p = entry.product;
+    if (String(p.code || '').trim().toLowerCase() === cleanLower) return p;
+    const bcs = entry.barcodes || window.ddGetProductBarcodes(p.code);
+    if (bcs.some(b => String(b).trim().toLowerCase() === cleanLower)) return p;
+  }
+  return null;
+}
+
+// =========================================================================
+// BỘ CHỌN VẬT TƯ TÌM KIẾM TỨC THÌ (HỖ TRỢ TOÀN BỘ HÀNG NGÀN MÃ, KHÔNG CẮT 250)
+// =========================================================================
+window.ddOpenProductPickerOverlay = function(titleText, initialQuery, onSelectFn) {
+  document.getElementById('ddProdPickerWrap')?.remove();
+  _ddProductPickerCallback = onSelectFn;
+
+  const wrap = document.createElement('div');
+  wrap.id = 'ddProdPickerWrap';
+  wrap.innerHTML = `
+    <div style="position:fixed; inset:0; z-index:9999999; background:rgba(15,23,42,0.68); backdrop-filter:blur(3px); display:flex; align-items:center; justify-content:center; padding:12px;" onclick="if(event.target===this) ddCloseProductPickerOverlay()">
+      <div style="background:var(--card-bg); color:var(--text-main); width:100%; max-width:520px; max-height:86dvh; display:flex; flex-direction:column; padding:14px; border-radius:16px; border:1px solid var(--card-border); box-shadow:0 20px 50px rgba(0,0,0,0.35);">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px; flex-shrink:0;">
+          <h3 style="font-size:15px; font-weight:900; color:var(--primary); margin:0;"><i class="fa-solid fa-boxes-stacked"></i> ${window.escHtml(titleText)}</h3>
+          <button type="button" class="sales-ghost-btn" onclick="ddCloseProductPickerOverlay()" style="padding:4px 9px;">✖</button>
+        </div>
+        <div style="position:relative; display:flex; align-items:center; margin-bottom:8px; flex-shrink:0;">
+          <input type="text" id="ddProdPickerSearchInput" value="${window.escHtml(initialQuery || '')}" placeholder="🔍 Gõ mã hàng, tên viết tắt hoặc tên sản phẩm..." oninput="ddRenderProductPickerList(this.value)" autocomplete="off" style="margin:0; padding:10px 34px 10px 12px; font-size:16px; font-weight:700; border-radius:10px;">
+          <button type="button" onclick="const i=document.getElementById('ddProdPickerSearchInput'); if(i){i.value=''; ddRenderProductPickerList(''); i.focus();}" style="position:absolute; right:8px; background:none; border:none; color:var(--text-muted); font-size:16px; cursor:pointer; padding:4px;">✖</button>
+        </div>
+        <div id="ddProdPickerListHost" style="flex:1; overflow-y:auto; display:flex; flex-direction:column; gap:6px; padding-right:2px;"></div>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(wrap);
+  window.ddRenderProductPickerList(initialQuery || '');
+  setTimeout(() => document.getElementById('ddProdPickerSearchInput')?.focus(), 50);
+};
+
+window.ddCloseProductPickerOverlay = function() {
+  document.getElementById('ddProdPickerWrap')?.remove();
+  _ddProductPickerCallback = null;
+};
+
+window.ddRenderProductPickerList = function(rawQuery) {
+  const host = document.getElementById('ddProdPickerListHost');
+  if (!host) return;
+
+  const q = String(rawQuery || '').trim();
+  const parsed = q ? parseProductSearchQuery(q) : null;
+  const matched = [];
+
+  for (const entry of productIndexMap.values()) {
+    const p = entry.product;
+    if (!isProductAllowedByCompanyDvt(p)) continue;
+    if (parsed) {
+      const sc = getProductSearchScore(entry, parsed);
+      if (sc === -1) continue;
+      matched.push({ p, score: sc });
+    } else {
+      matched.push({ p, score: 0 });
+    }
+  }
+
+  matched.sort((a, b) => (a.score - b.score) || String(a.p.code || '').localeCompare(String(b.p.code || ''), 'vi'));
+  const slice = matched.slice(0, 40);
+
+  if (slice.length === 0) {
+    host.innerHTML = `<div style="text-align:center; padding:28px; color:var(--text-muted); font-weight:700;">Không tìm thấy vật tư phù hợp.</div>`;
+    return;
+  }
+
+  host.innerHTML = slice.map(({ p }) => {
+    const thumb = typeof window.getProductImage === 'function' ? window.getProductImage(p.code) : '';
+    const safeCode = window.escJsStr(p.code || '');
+    return `
+      <div onclick="ddConfirmPickProductOverlay('${safeCode}')" style="display:flex; align-items:center; gap:10px; padding:9px 10px; background:var(--bg-dark); border:1px solid var(--card-border); border-radius:10px; cursor:pointer;">
+        ${thumb
+          ? `<img src="${thumb}" style="width:42px; height:42px; border-radius:8px; object-fit:cover; flex-shrink:0; background:#fff;">`
+          : `<div style="width:42px; height:42px; border-radius:8px; border:1px dashed var(--card-border); display:flex; align-items:center; justify-content:center; color:var(--text-muted); flex-shrink:0;"><i class="fa-solid fa-box"></i></div>`}
+        <div style="flex:1; min-width:0;">
+          <div style="font-size:13.5px; font-weight:800; color:var(--text-main); line-height:1.3;">
+            <span style="color:var(--primary);">[${window.escHtml(p.code)}]</span> ${window.escHtml(p.name || '')}
+          </div>
+          <div style="font-size:11.5px; color:var(--text-muted); margin-top:2px;">ĐVT: <b>${window.escHtml(p.dvt || 'đv')}</b> • Q/C: <b>${Number(p.tyLeQuyDoi || 50)}</b></div>
+        </div>
+        <i class="fa-solid fa-chevron-right" style="color:var(--text-muted); font-size:12px;"></i>
+      </div>
+    `;
+  }).join('') + (matched.length > slice.length
+    ? `<div style="text-align:center; font-size:11.5px; color:var(--text-muted); padding:6px;">Đang hiện ${slice.length}/${matched.length} mã — gõ thêm chữ để lọc chính xác.</div>`
+    : '');
+};
+
+window.ddConfirmPickProductOverlay = function(prodCode) {
+  const cb = _ddProductPickerCallback;
+  const p = products.find(x => String(x.code || '').trim().toUpperCase() === String(prodCode || '').trim().toUpperCase());
+  window.ddCloseProductPickerOverlay();
+  if (cb && p) cb(p);
+};
+
+// =========================================================================
+// PHẦN 1: QUÉT MÃ VẠCH 3 LỚP (iPHONE + ANDROID + VIVO CŨ) & TỰ HỌC
+// =========================================================================
+window.ddStartBarcodeScanner = async function(mode = 'search', bindProdCode = '') {
+  ddEnsureHiddenFileInputs();
+  await window.ddStopAllScanners();
+  _ddScanMode = mode || 'search';
+  _ddScanBindCode = String(bindProdCode || '').trim().toUpperCase();
+
+  const titleMap = {
+    search: '<i class="fa-solid fa-barcode"></i> Quét Mã Vạch / QR Tìm Hàng',
+    bind: `<i class="fa-solid fa-link"></i> Quét Gắn Mã Cho [${window.escHtml(_ddScanBindCode)}]`,
+    pick: '<i class="fa-solid fa-check-double"></i> Quét Mã Kiểm Hàng Theo Toa'
+  };
+
+  ddOpenWarehouseModal(titleMap[_ddScanMode] || titleMap.search, `
+    <div style="display:flex; flex-direction:column; gap:10px;">
+      <div id="ddQrReaderBox" style="width:100%; min-height:220px; background:#0F172A; border-radius:12px; overflow:hidden; position:relative; display:flex; align-items:center; justify-content:center;">
+        <span style="color:#94A3B8; font-size:13px; font-weight:700;"><i class="fa-solid fa-spinner fa-spin"></i> Đang mở camera sau...</span>
+      </div>
+      <div id="ddScanStatusText" style="text-align:center; font-size:12.5px; font-weight:700; color:var(--text-muted);">
+        Đưa mã vạch vào giữa khung hình (giữ cách 15–20cm để lấy nét).
+      </div>
+
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+        <button type="button" class="btn btn-amber" onclick="document.getElementById('ddWhBarcodeFileInput').click()" style="justify-content:center; padding:10px; font-size:12.5px; font-weight:800;">
+          <i class="fa-solid fa-camera"></i> Chụp ảnh mã (Vivo / mờ)
+        </button>
+        <button type="button" class="btn" onclick="document.getElementById('ddManualBarcodeInput')?.focus()" style="justify-content:center; padding:10px; font-size:12.5px; font-weight:800;">
+          <i class="fa-solid fa-keyboard"></i> Nhập / Súng quét
+        </button>
+      </div>
+
+      <form onsubmit="ddSubmitManualBarcode(event)" style="display:flex; gap:6px; align-items:center;">
+        <input type="text" id="ddManualBarcodeInput" placeholder="Gõ hoặc bắn mã vạch bằng súng quét rồi nhấn Enter..." autocomplete="off" style="margin:0; padding:10px 12px; font-size:16px; font-weight:700; flex:1;">
+        <button type="submit" class="btn btn-blue" style="padding:11px 14px; font-weight:800;">Tìm</button>
+      </form>
+    </div>
+  `, false);
+
+  const statusEl = document.getElementById('ddScanStatusText');
+
+  // Lớp 1A: Ưu tiên Html5Qrcode (chạy mượt trên cả iPhone Safari và Android)
+  if (typeof Html5Qrcode !== 'undefined') {
+    try {
+      const readerEl = document.getElementById('ddQrReaderBox');
+      if (readerEl) readerEl.innerHTML = '';
+      const formats = typeof Html5QrcodeSupportedFormats !== 'undefined' ? [
+        Html5QrcodeSupportedFormats.EAN_13,
+        Html5QrcodeSupportedFormats.EAN_8,
+        Html5QrcodeSupportedFormats.CODE_128,
+        Html5QrcodeSupportedFormats.CODE_39,
+        Html5QrcodeSupportedFormats.UPC_A,
+        Html5QrcodeSupportedFormats.UPC_E,
+        Html5QrcodeSupportedFormats.ITF,
+        Html5QrcodeSupportedFormats.QR_CODE
+      ] : undefined;
+
+      _ddHtml5QrInstance = new Html5Qrcode('ddQrReaderBox', formats ? { formatsToSupport: formats, verbose: false } : false);
+      await _ddHtml5QrInstance.start(
+        { facingMode: 'environment' },
+        { fps: 10, qrbox: { width: 260, height: 140 }, aspectRatio: 1.4 },
+        (decodedText) => {
+          if (decodedText) ddHandleBarcodeResult(decodedText);
+        },
+        () => {}
+      );
+      if (statusEl) statusEl.textContent = 'Camera đã sẵn sàng — đưa mã vạch ngang theo khung hình.';
+      return;
+    } catch (_) {
+      await window.ddStopAllScanners();
+    }
+  }
+
+  // Lớp 1B: Dự phòng BarcodeDetector gốc nếu đang offline không tải được CDN
+  if ('BarcodeDetector' in window && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+    try {
+      const readerEl = document.getElementById('ddQrReaderBox');
+      if (readerEl) readerEl.innerHTML = `<video id="ddNativeBarcodeVideo" autoplay playsinline muted style="width:100%; max-height:260px; object-fit:cover;"></video>`;
+      const detector = new BarcodeDetector({ formats: ['ean_13', 'ean_8', 'code_128', 'code_39', 'upc_a', 'upc_e', 'qr_code'] });
+      _ddNativeStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+      const video = document.getElementById('ddNativeBarcodeVideo');
+      video.srcObject = _ddNativeStream;
+
+      const tick = async () => {
+        if (!_ddNativeStream || !video || video.readyState < 2) {
+          _ddNativeRaf = requestAnimationFrame(tick);
+          return;
+        }
+        try {
+          const codes = await detector.detect(video);
+          if (codes && codes.length > 0 && codes[0].rawValue) {
+            ddHandleBarcodeResult(codes[0].rawValue);
+            return;
+          }
+        } catch (_) {}
+        _ddNativeRaf = requestAnimationFrame(tick);
+      };
+      _ddNativeRaf = requestAnimationFrame(tick);
+      if (statusEl) statusEl.textContent = 'Camera đã sẵn sàng — đưa mã vạch vào khung hình.';
+      return;
+    } catch (_) {
+      await window.ddStopAllScanners();
+    }
+  }
+
+  // Lớp 2: Máy cũ không cấp camera live -> hướng dẫn bấm nút Chụp ảnh mã
+  const readerEl = document.getElementById('ddQrReaderBox');
+  if (readerEl) {
+    readerEl.innerHTML = `<div style="padding:20px; text-align:center; color:#F8FAFC; font-size:13px; line-height:1.5;">
+      <i class="fa-solid fa-camera-rotate fa-2x" style="color:#FBBF24; margin-bottom:8px;"></i><br>
+      Trình duyệt máy này không mở được camera trực tiếp.<br>
+      Hãy bấm <b>"Chụp ảnh mã (Vivo / mờ)"</b> hoặc nhập tay bên dưới.
+    </div>`;
+  }
+  if (statusEl) statusEl.textContent = 'Chế độ tương thích máy đời cũ đã bật.';
+};
+
+window.ddSubmitManualBarcode = function(e) {
+  e.preventDefault();
+  const inp = document.getElementById('ddManualBarcodeInput');
+  const val = String(inp?.value || '').trim();
+  if (!val) return;
+  ddHandleBarcodeResult(val);
+};
+
+async function ddHandleBarcodePhotoFile(ev) {
+  const file = ev.target.files?.[0];
+  ev.target.value = '';
+  if (!file) return;
+  await window.ddStopAllScanners();
+
+  // Thử giải mã trực tiếp từ ảnh bằng Html5Qrcode.scanFile
+  if (typeof Html5Qrcode !== 'undefined') {
+    try {
+      let tmpDiv = document.getElementById('ddTmpScanFileHost');
+      if (!tmpDiv) {
+        tmpDiv = document.createElement('div');
+        tmpDiv.id = 'ddTmpScanFileHost';
+        tmpDiv.style.display = 'none';
+        document.body.appendChild(tmpDiv);
+      }
+      const scanner = new Html5Qrcode('ddTmpScanFileHost', false);
+      const decoded = await scanner.scanFile(file, false);
+      try { scanner.clear(); } catch (_) {}
+      if (decoded) {
+        ddHandleBarcodeResult(decoded);
+        return;
+      }
+    } catch (_) {}
+  }
+
+  // Thử tiếp bằng BarcodeDetector gốc
+  if ('BarcodeDetector' in window) {
+    try {
+      const bmp = await createImageBitmap(file);
+      const detector = new BarcodeDetector({ formats: ['ean_13', 'ean_8', 'code_128', 'code_39', 'upc_a', 'upc_e', 'qr_code'] });
+      const res = await detector.detect(bmp);
+      if (res && res.length > 0 && res[0].rawValue) {
+        ddHandleBarcodeResult(res[0].rawValue);
+        return;
+      }
+    } catch (_) {}
+  }
+
+  // Nếu ảnh mờ/mã cong không đọc được tại máy -> tự chuyển AI đọc dãy số mã vạch & bao bì
+  if (_ddScanMode === 'bind' && _ddScanBindCode) {
+    alert('⚠️ Không đọc rõ vạch đen trên ảnh. Hãy chụp gần hơn hoặc gõ dãy số in dưới mã vạch vào ô Nhập tay.');
+    ddStartBarcodeScanner('bind', _ddScanBindCode);
+    return;
+  }
+  ddRunProductPhotoAiScan(file);
+}
+
+async function ddHandleBarcodeResult(rawCode) {
+  await window.ddStopAllScanners();
+  const code = String(rawCode || '').trim();
+  if (!code) return;
+  triggerHaptic(30);
+
+  // Chế độ 1: Đang gắn mã vạch trực tiếp cho 1 mã sản phẩm cụ thể
+  if (_ddScanMode === 'bind' && _ddScanBindCode) {
+    await ddSaveLearnedMeta(_ddScanBindCode, { barcode: code });
+    playSystemSound('success');
+    await window.ddCloseWarehouseModal();
+    alert(`✅ Đã gắn mã vạch [${code}] cho sản phẩm [${_ddScanBindCode}]!`);
+    return;
+  }
+
+  const matchedProd = ddFindProductByExactCodeOrBarcode(code);
+
+  // Chế độ 2: Đang quét kiểm hàng ngay trong Bảng Soạn Hàng
+  if (_ddScanMode === 'pick') {
+    const session = ddReadLocalJson(DD_PICK_STORAGE_KEY, null);
+    if (!session || !Array.isArray(session.items)) {
+      await window.ddCloseWarehouseModal();
+      return;
+    }
+    if (!matchedProd) {
+      playSystemSound('error');
+      const okBind = await window.showCustomConfirm(
+        'Mã Vạch Chưa Học',
+        `Mã [${code}] chưa được gắn với sản phẩm nào.\nBạn muốn chọn sản phẩm để gắn mã này ngay không?`,
+        'fa-barcode', 'Chọn SP để gắn', 'Quay lại toa'
+      );
+      if (okBind) {
+        window.ddOpenProductPickerOverlay(`Gắn mã [${code}] cho sản phẩm`, '', async (p) => {
+          await ddSaveLearnedMeta(p.code, { barcode: code });
+          ddCheckScannedProductAgainstPicking(p, code);
+        });
+      } else {
+        ddRenderPickingBoard(session);
+      }
+      return;
+    }
+    ddCheckScannedProductAgainstPicking(matchedProd, code);
+    return;
+  }
+
+  // Chế độ 3: Quét tìm vật tư ở tab Hàng / VT
+  if (matchedProd) {
+    playSystemSound('success');
+    ddFilterProductsTabByKeyword(matchedProd.code);
+    const thumb = typeof window.getProductImage === 'function' ? window.getProductImage(matchedProd.code) : '';
+    const ratio = Number(matchedProd.tyLeQuyDoi || 50);
+    ddOpenWarehouseModal('<i class="fa-solid fa-circle-check" style="color:var(--emerald);"></i> Đã Tìm Thấy Vật Tư', `
+      <div style="display:flex; gap:12px; align-items:center; background:rgba(16,185,129,0.08); border:1px solid var(--emerald); border-radius:12px; padding:12px; margin-bottom:12px;">
+        ${thumb ? `<img src="${thumb}" onclick="openImageLightbox('${window.escJsStr(thumb)}', '[${window.escJsStr(matchedProd.code)}] ${window.escJsStr(matchedProd.name || '')}')" style="width:72px; height:72px; object-fit:cover; border-radius:10px; cursor:zoom-in; background:#fff; flex-shrink:0;">` : ''}
+        <div style="min-width:0; flex:1;">
+          <div style="font-size:15px; font-weight:900; color:var(--text-main);">[${window.escHtml(matchedProd.code)}] ${window.escHtml(matchedProd.name || '')}</div>
+          <div style="font-size:12.5px; color:var(--text-muted); margin-top:4px;">Mã quét: <b style="color:var(--primary);">${window.escHtml(code)}</b> • ĐVT: <b>${window.escHtml(matchedProd.dvt || 'đv')}</b> • Q/C: <b>${ratio}</b></div>
+          <div style="font-size:13px; color:var(--rose); font-weight:900; margin-top:4px;">Giá: ${(Number(matchedProd.price || 0) / 1000).toLocaleString('en-US')}K</div>
+        </div>
+      </div>
+      <div style="display:flex; gap:8px;">
+        <button type="button" class="btn btn-blue" style="flex:1; justify-content:center; padding:11px;" onclick="ddStartBarcodeScanner('search')"><i class="fa-solid fa-barcode"></i> Quét mã tiếp</button>
+        <button type="button" class="btn btn-green" style="flex:1; justify-content:center; padding:11px;" onclick="ddCloseWarehouseModal()">Xem ở danh sách</button>
+      </div>
+    `, false);
+  } else {
+    playSystemSound('error');
+    const safeBc = window.escJsStr(code);
+    ddOpenWarehouseModal('<i class="fa-solid fa-circle-question" style="color:var(--amber);"></i> Mã Vạch Chưa Có Trong Kho', `
+      <div style="background:rgba(245,158,11,0.08); border:1px dashed var(--amber); border-radius:12px; padding:12px; margin-bottom:12px; font-size:13.5px;">
+        Mã vừa quét: <b style="color:var(--rose); font-size:15px;">${window.escHtml(code)}</b><br>
+        <span style="color:var(--text-muted); font-size:12.5px;">Gắn mã này vào đúng vật tư 1 lần duy nhất để lần sau quét là nhận ngay!</span>
+      </div>
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button type="button" class="btn btn-green" style="flex:1; justify-content:center; padding:12px; font-weight:800;" onclick="ddOpenBindUnknownBarcode('${safeBc}')">
+          <i class="fa-solid fa-link"></i> Chọn vật tư để gắn mã
+        </button>
+        <button type="button" class="btn" style="padding:12px 14px;" onclick="ddStartBarcodeScanner('search')">Quét lại</button>
+      </div>
+    `, false);
+  }
+}
+
+window.ddOpenBindUnknownBarcode = function(barcode) {
+  window.ddOpenProductPickerOverlay(`Gắn mã [${barcode}] cho sản phẩm`, '', async (p) => {
+    await ddSaveLearnedMeta(p.code, { barcode });
+    ddFilterProductsTabByKeyword(p.code);
+    playSystemSound('success');
+    await window.ddCloseWarehouseModal();
+    alert(`✅ Đã gắn mã [${barcode}] cho [${p.code}] ${p.name}!`);
+  });
+};
+
+// =========================================================================
+// PHẦN 2: CHỤP ẢNH SẢN PHẨM -> AI NHẬN DIỆN GỢI Ý TOP 5 (KHÔNG LƯU CLOUDINARY)
+// =========================================================================
+function ddCompressTempImageForAi(file, maxSide = 1200, quality = 0.75) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Không đọc được ảnh chụp.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Tệp ảnh bị lỗi hoặc không hỗ trợ.'));
+      img.onload = () => {
+        let w = img.width, h = img.height;
+        if (w > maxSide || h > maxSide) {
+          if (w >= h) { h = Math.round((h * maxSide) / w); w = maxSide; }
+          else { w = Math.round((w * maxSide) / h); h = maxSide; }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, w);
+        canvas.height = Math.max(1, h);
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+async function ddCallAiScanEndpoint(mode, imageBase64) {
+  const resp = await fetch('/api/ai-scan', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode, imageBase64 })
+  });
+  const json = await resp.json().catch(() => null);
+  if (!resp.ok || !json || !json.ok) {
+    throw new Error(json?.error || `Máy chủ AI phản hồi lỗi (${resp.status}). Kiểm tra lại GEMINI_API_KEY trên Vercel.`);
+  }
+  return json.data;
+}
+
+window.ddTriggerProductAiPhoto = function() {
+  ddEnsureHiddenFileInputs();
+  document.getElementById('ddWhPhotoScanInput')?.click();
+};
+
+function ddHandleProductAiPhotoFile(ev) {
+  const file = ev.target.files?.[0];
+  ev.target.value = '';
+  if (file) ddRunProductPhotoAiScan(file);
+}
+
+function ddScoreProductsByTokens(rawText) {
+  const tokens = ddNormStr(rawText).split(' ').filter(t => t.length >= 2);
+  if (tokens.length === 0) return [];
+  const results = [];
+
+  for (const entry of productIndexMap.values()) {
+    const p = entry.product;
+    if (!isProductAllowedByCompanyDvt(p)) continue;
+    const hay = entry.searchableText || ddNormStr(`${p.code} ${p.name} ${p.dvt}`);
+    let score = 0;
+    tokens.forEach(tk => {
+      if (hay.includes(tk)) {
+        // Ưu tiên số dung tích / khối lượng (vd: 1l, 500ml, 25kg, 24)
+        if (/\d/.test(tk)) score += 3;
+        else if (tk.length >= 4) score += 2;
+        else score += 1;
+      }
+    });
+    if (score > 0) results.push({ p, score });
+  }
+
+  results.sort((a, b) => b.score - a.score || String(a.p.code || '').localeCompare(String(b.p.code || ''), 'vi'));
+  return results;
+}
+
+async function ddRunProductPhotoAiScan(file) {
+  ddOpenWarehouseModal('<i class="fa-solid fa-wand-magic-sparkles"></i> AI Đang Nhận Diện Sản Phẩm', `
+    <div style="text-align:center; padding:34px 12px; color:var(--text-muted); font-weight:700;">
+      <i class="fa-solid fa-spinner fa-spin fa-2x" style="color:var(--primary); margin-bottom:10px;"></i><br>
+      Đang đọc thương hiệu, dung tích & bao bì rồi đối chiếu với ${products.length} vật tư trong kho...
+    </div>
+  `, false);
+
+  try {
+    const dataUrl = await ddCompressTempImageForAi(file, 1100, 0.72);
+    const ai = await ddCallAiScanEndpoint('product', dataUrl);
+
+    // Nếu AI nhìn thấy dãy số mã vạch và khớp thẳng trong kho -> mở ngay kết quả chuẩn
+    if (ai.barcodeText) {
+      const exactBc = ddFindProductByExactCodeOrBarcode(ai.barcodeText);
+      if (exactBc) {
+        _ddScanMode = 'search';
+        ddHandleBarcodeResult(ai.barcodeText);
+        return;
+      }
+    }
+
+    const searchBlob = [
+      ai.brand, ai.productName, ai.variant, ai.volumeOrWeight, ai.packSize,
+      ...(Array.isArray(ai.keywords) ? ai.keywords : [])
+    ].filter(Boolean).join(' ');
+
+    const top5 = ddScoreProductsByTokens(searchBlob).slice(0, 5);
+    const summaryText = ai.summary || [ai.brand, ai.productName, ai.variant, ai.volumeOrWeight].filter(Boolean).join(' • ') || 'Đã đọc bao bì sản phẩm';
+    const safeSummaryJs = window.escJsStr(summaryText);
+    const safeBcJs = window.escJsStr(ai.barcodeText || '');
+
+    const cardsHtml = top5.length > 0 ? top5.map(({ p }, idx) => {
+      const thumb = typeof window.getProductImage === 'function' ? window.getProductImage(p.code) : '';
+      const safeCodeJs = window.escJsStr(p.code || '');
+      return `
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; background:var(--bg-dark); border:1px solid ${idx === 0 ? 'var(--emerald)' : 'var(--card-border)'}; border-radius:12px; padding:10px; margin-bottom:8px;">
+          <div style="display:flex; gap:10px; align-items:center; min-width:0; flex:1;">
+            ${thumb
+              ? `<img src="${thumb}" onclick="openImageLightbox('${window.escJsStr(thumb)}', '[${safeCodeJs}] ${window.escJsStr(p.name || '')}')" style="width:54px; height:54px; object-fit:cover; border-radius:8px; flex-shrink:0; cursor:zoom-in; background:#fff;">`
+              : `<div style="width:54px; height:54px; border-radius:8px; border:1px dashed var(--card-border); display:flex; align-items:center; justify-content:center; color:var(--text-muted); flex-shrink:0;"><i class="fa-solid fa-box"></i></div>`}
+            <div style="min-width:0; flex:1;">
+              <div style="font-size:13.5px; font-weight:800; color:var(--text-main); line-height:1.3;">
+                <span style="color:var(--primary);">[${window.escHtml(p.code)}]</span> ${window.escHtml(p.name || '')}
+              </div>
+              <div style="font-size:11.5px; color:var(--text-muted); margin-top:3px;">
+                ĐVT: <b>${window.escHtml(p.dvt || 'đv')}</b> • Q/C: <b>${Number(p.tyLeQuyDoi || 50)}</b> • Giá: <b style="color:var(--rose);">${(Number(p.price || 0) / 1000).toLocaleString('en-US')}K</b>
+              </div>
+            </div>
+          </div>
+          <div style="display:flex; flex-direction:column; gap:5px; flex-shrink:0;">
+            <button type="button" class="btn btn-blue btn-sm" onclick="ddPickAiProduct('${safeCodeJs}')">Chọn</button>
+            <button type="button" class="sales-ghost-btn" style="padding:4px 8px; font-size:11px;" onclick="ddLearnAiProduct('${safeCodeJs}', '${safeSummaryJs}', '${safeBcJs}')" title="Ghi nhớ tên/mã vạch này cho lần sau">
+              <i class="fa-solid fa-bookmark"></i> Nhớ
+            </button>
+          </div>
+        </div>
+      `;
+    }).join('') : `<div style="text-align:center; padding:22px; color:var(--rose); font-weight:700;">Chưa tìm thấy mã khớp rõ trong danh mục.</div>`;
+
+    ddOpenWarehouseModal('<i class="fa-solid fa-wand-magic-sparkles"></i> Gợi Ý Top 5 Vật Tư Từ Ảnh', `
+      <div style="background:rgba(37,99,235,0.07); border:1px solid rgba(37,99,235,0.22); border-radius:10px; padding:10px; margin-bottom:12px; font-size:12.5px; line-height:1.45;">
+        <b>AI nhìn thấy:</b> ${window.escHtml(summaryText)}
+        ${ai.barcodeText ? `<div style="margin-top:3px;">Mã vạch trên ảnh: <b style="color:var(--primary);">${window.escHtml(ai.barcodeText)}</b></div>` : ''}
+      </div>
+      ${cardsHtml}
+      <div style="display:flex; gap:8px; margin-top:10px;">
+        <button type="button" class="btn btn-amber" style="flex:1; justify-content:center;" onclick="ddTriggerProductAiPhoto()"><i class="fa-solid fa-camera"></i> Chụp ảnh khác</button>
+        <button type="button" class="sales-ghost-btn" onclick="ddOpenProductPickerOverlay('Chọn & ghi nhớ cho sản phẩm', '', (p)=>ddLearnAiProduct(p.code, '${safeSummaryJs}', '${safeBcJs}'))">Tự tìm & ghi nhớ</button>
+      </div>
+    `, false);
+  } catch (err) {
+    ddOpenWarehouseModal('<i class="fa-solid fa-circle-xmark" style="color:var(--rose);"></i> Không Nhận Diện Được Ảnh', `
+      <div style="color:var(--rose); font-weight:700; font-size:13.5px; margin-bottom:12px;">${window.escHtml(err.message)}</div>
+      <button type="button" class="btn btn-amber" style="width:100%; justify-content:center;" onclick="ddTriggerProductAiPhoto()">Thử chụp lại</button>
+    `, false);
+  }
+}
+
+window.ddPickAiProduct = async function(prodCode) {
+  ddFilterProductsTabByKeyword(prodCode);
+  await window.ddCloseWarehouseModal();
+};
+
+window.ddLearnAiProduct = async function(prodCode, summaryText, barcodeText) {
+  await ddSaveLearnedMeta(prodCode, { barcode: barcodeText, alias: summaryText });
+  ddFilterProductsTabByKeyword(prodCode);
+  playSystemSound('success');
+  await window.ddCloseWarehouseModal();
+  alert(`✅ Đã ghi nhớ nhận diện cho mã [${prodCode}]!`);
+};
+
+// =========================================================================
+// PHẦN 3: BẢNG SOẠN HÀNG TRỰC QUAN TỪ TOA HÀNG (ẢNH / VĂN BẢN)
+// =========================================================================
+function ddFormatPickingQty(qty, unitRaw, prodObj) {
+  const num = Number(qty) || 0;
+  const uNorm = ddNormStr(unitRaw || '');
+  const ratio = Number(prodObj?.tyLeQuyDoi || 50);
+  const baseDvt = prodObj?.dvt || unitRaw || 'đv';
+  const isLargeUnit = ['thung', 'kien', 'bao', 'ket', 'th'].includes(uNorm);
+
+  if (isLargeUnit) {
+    const sub = (ratio > 1 && ratio < 900) ? ` <span style="font-size:11.5px; font-weight:700; color:var(--text-muted);">(= ${Math.round(num * ratio)} ${window.escHtml(baseDvt)} • Q/C ${ratio})</span>` : '';
+    return `<b style="color:var(--primary); font-size:15px;">${num} Thùng</b>${sub}`;
+  }
+
+  if (prodObj && ratio > 1 && ratio < 900 && num >= ratio) {
+    const thung = Math.floor(num / ratio);
+    const le = +(num % ratio).toFixed(2);
+    const convText = le > 0 ? `${thung} Thùng + ${le} ${window.escHtml(unitRaw || baseDvt)}` : `${thung} Thùng`;
+    return `<b style="color:var(--primary); font-size:15px;">${convText}</b> <span style="font-size:11.5px; font-weight:700; color:var(--text-muted);">(Tổng ${num} ${window.escHtml(unitRaw || baseDvt)} • Q/C ${ratio})</span>`;
+  }
+
+  return `<b style="color:var(--primary); font-size:15px;">${num} ${window.escHtml(unitRaw || baseDvt)}</b>`;
+}
+
+function ddMatchInvoiceLine(line) {
+  const rawCode = String(line.code || '').trim();
+  if (rawCode) {
+    const exact = ddFindProductByExactCodeOrBarcode(rawCode);
+    if (exact) return { product: exact, matchLevel: 'exact' };
+  }
+
+  const rawNorm = ddNormStr(line.rawLine || line.name || '');
+  if (rawNorm) {
+    for (const entry of productIndexMap.values()) {
+      const aliases = entry.aliases || [];
+      if (aliases.some(a => ddNormStr(a) === rawNorm)) {
+        return { product: entry.product, matchLevel: 'exact' };
+      }
+    }
+  }
+
+  const scored = ddScoreProductsByTokens(`${line.code || ''} ${line.name || ''} ${line.unit || ''}`);
+  if (scored.length > 0 && scored[0].score >= 2) {
+    return { product: scored[0].p, matchLevel: 'fuzzy' };
+  }
+  return { product: null, matchLevel: 'unmatched' };
+}
+
+function ddPersistPickingSession(session) {
+  session.updatedAt = Date.now();
+  if (!ddWriteLocalJson(DD_PICK_STORAGE_KEY, session)) {
+    // Nếu ảnh toa quá nặng chạm giới hạn 5MB localStorage -> lưu tiến độ không kèm ảnh
+    const light = { ...session, previewUrl: '' };
+    ddWriteLocalJson(DD_PICK_STORAGE_KEY, light);
+  }
+  window.renderWarehouseToolsBar();
+}
+
+function ddCreatePickingSession(rawItems, docTitle, previewUrl, appendToExisting = false) {
+  const newItems = (rawItems || []).map((it, idx) => {
+    const matched = ddMatchInvoiceLine(it);
+    return {
+      uid: `pk_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+      rawLine: String(it.rawLine || `${it.code ? it.code + ' ' : ''}${it.name || ''} - ${it.qty || 1} ${it.unit || ''}`).trim(),
+      code: matched.product ? matched.product.code : String(it.code || '').trim(),
+      name: matched.product ? matched.product.name : String(it.name || it.rawLine || 'Dòng chưa rõ').trim(),
+      qty: Number(it.qty) > 0 ? Number(it.qty) : 1,
+      unit: String(it.unit || (matched.product?.dvt || '')).trim(),
+      note: String(it.note || '').trim(),
+      matchedCode: matched.product ? matched.product.code : '',
+      matchLevel: matched.matchLevel, // 'exact' | 'fuzzy' | 'unmatched'
+      status: 'pending',              // 'pending' | 'done' | 'short'
+      shortNote: ''
+    };
+  });
+
+  let session;
+  const old = appendToExisting ? ddReadLocalJson(DD_PICK_STORAGE_KEY, null) : null;
+  if (old && Array.isArray(old.items)) {
+    session = {
+      docTitle: old.docTitle || docTitle || 'Toa nhiều trang',
+      previewUrl: old.previewUrl || previewUrl || '',
+      items: [...old.items, ...newItems],
+      updatedAt: Date.now()
+    };
+  } else {
+    session = {
+      docTitle: docTitle || `Toa soạn ngày ${formatDateDDMMYYYY(new Date().toISOString().slice(0, 10))}`,
+      previewUrl: previewUrl || '',
+      items: newItems,
+      updatedAt: Date.now()
+    };
+  }
+
+  _ddPickingFilterMode = 'all';
+  ddPersistPickingSession(session);
+  ddRenderPickingBoard(session);
+}
+
+window.ddOpenInvoiceInputModal = function() {
+  ddEnsureHiddenFileInputs();
+  const saved = ddReadLocalJson(DD_PICK_STORAGE_KEY, null);
+  const hasSaved = Boolean(saved && Array.isArray(saved.items) && saved.items.length > 0);
+  const doneCnt = hasSaved ? saved.items.filter(x => x.status === 'done').length : 0;
+
+  ddOpenWarehouseModal('<i class="fa-solid fa-clipboard-list"></i> Soạn Hàng Từ Toa / Bảng Kê', `
+    ${hasSaved ? `
+      <div style="background:rgba(16,185,129,0.08); border:1px solid var(--emerald); border-radius:12px; padding:12px; margin-bottom:12px; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+        <div style="font-size:13px;">
+          <b style="color:#047857;">Đang có toa soạn dở:</b> ${window.escHtml(saved.docTitle || 'Toa hiện tại')}<br>
+          <span style="color:var(--text-muted); font-size:12px;">Tiến độ đã lưu: <b>${doneCnt}/${saved.items.length}</b> dòng</span>
+        </div>
+        <div style="display:flex; gap:6px;">
+          <button type="button" class="btn btn-green btn-sm" onclick="ddResumeSavedPicking()"><i class="fa-solid fa-play"></i> Tiếp tục</button>
+          <button type="button" class="sales-ghost-btn" style="color:var(--rose);" onclick="ddClearSavedPicking()">Xóa toa</button>
+        </div>
+      </div>
+    ` : ''}
+
+    <div style="display:grid; grid-template-columns:1fr; gap:8px; margin-bottom:14px;">
+      <button type="button" class="btn btn-blue" onclick="window._ddAppendInvoicePage=false; document.getElementById('ddWhInvoiceImgInput').click();" style="justify-content:center; padding:13px; font-size:14px; font-weight:900; border-radius:12px;">
+        <i class="fa-solid fa-camera"></i> CHỤP / CHỌN ẢNH TOA HÀNG (AI ĐỌC TỰ ĐỘNG)
+      </button>
+    </div>
+
+    <div style="border-top:1px dashed var(--card-border); padding-top:12px;">
+      <label style="font-size:12.5px; font-weight:800; color:var(--text-main); display:block; margin-bottom:6px;">
+        Hoặc dán văn bản từ Zalo / Excel (mỗi dòng 1 món):
+      </label>
+      <textarea id="ddPasteInvoiceArea" rows="6" placeholder="Ví dụ:&#10;Dầu ăn Tường An 1L - 5 thùng&#10;20M1 Mì Hảo Hảo x 10 thùng&#10;Nước mắm Nam Ngư 500ml: 36 chai" style="margin:0; padding:10px; font-size:15px; border-radius:10px;"></textarea>
+      <button type="button" class="btn btn-amber" onclick="ddSubmitPastedInvoiceText()" style="width:100%; justify-content:center; padding:12px; font-size:13.5px; font-weight:900; border-radius:10px; margin-top:8px;">
+        <i class="fa-solid fa-wand-magic-sparkles"></i> Dựng Bảng Soạn Hàng Từ Văn Bản
+      </button>
+    </div>
+  `, false);
+};
+
+window.ddResumeSavedPicking = function() {
+  const s = ddReadLocalJson(DD_PICK_STORAGE_KEY, null);
+  if (s && Array.isArray(s.items) && s.items.length > 0) ddRenderPickingBoard(s);
+};
+
+window.ddClearSavedPicking = async function() {
+  const ok = await window.showCustomConfirm('Xóa Toa Đang Soạn', 'Bạn có chắc muốn xóa sạch tiến độ toa soạn hiện tại không?', 'fa-trash', 'Xóa toa', 'Hủy');
+  if (!ok) return;
+  localStorage.removeItem(DD_PICK_STORAGE_KEY);
+  window.renderWarehouseToolsBar();
+  ddOpenInvoiceInputModal();
+};
+
+window.ddSubmitPastedInvoiceText = function() {
+  const raw = String(document.getElementById('ddPasteInvoiceArea')?.value || '');
+  const lines = raw.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+  if (lines.length === 0) return alert('Vui lòng dán danh sách hàng hóa!');
+
+  const parsed = lines.map(rawLine => {
+    // Hỗ trợ copy từ bảng Excel (phân tách bằng Tab)
+    if (rawLine.includes('\t')) {
+      const cols = rawLine.split('\t').map(c => c.trim()).filter(Boolean);
+      if (cols.length >= 2) {
+        const lastNumIdx = [...cols].reverse().findIndex(c => /^\d+(?:[.,]\d+)?$/.test(c));
+        const qtyIdx = lastNumIdx > -1 ? (cols.length - 1 - lastNumIdx) : -1;
+        const qty = qtyIdx > -1 ? Number(cols[qtyIdx].replace(',', '.')) : 1;
+        const unit = (qtyIdx > -1 && cols[qtyIdx + 1]) ? cols[qtyIdx + 1] : '';
+        const headCols = qtyIdx > -1 ? cols.slice(0, qtyIdx) : cols;
+        const code = headCols.length >= 2 && /^[A-Za-z0-9._/+-]{2,16}$/.test(headCols[0]) ? headCols[0] : '';
+        const name = code ? headCols.slice(1).join(' ') : headCols.join(' ');
+        return { rawLine, code, name, qty: qty > 0 ? qty : 1, unit, note: '' };
+      }
+    }
+
+    // Dạng số lượng ở cuối dòng: "Dầu ăn 1L - 5 thùng" hoặc "Mì Hảo Hảo x 12"
+    const tailMatch = rawLine.match(/(?:[-x×*:,]|\s)\s*(\d+(?:[.,]\d+)?)\s*(thùng|thung|kiện|kien|lốc|loc|chai|can|gói|goi|hộp|hop|lon|cây|cay|bịch|bich|cái|cai|kg|lít|lit|th)?\s*$/i);
+    if (tailMatch) {
+      const qty = Number(tailMatch[1].replace(',', '.'));
+      const unit = tailMatch[2] || '';
+      const head = rawLine.slice(0, tailMatch.index).trim();
+      const cm = head.match(/^([A-Za-z0-9._/+-]{2,16})\s+(.+)$/);
+      return {
+        rawLine,
+        code: cm && /\d/.test(cm[1]) ? cm[1] : '',
+        name: cm && /\d/.test(cm[1]) ? cm[2] : head,
+        qty: qty > 0 ? qty : 1,
+        unit,
+        note: ''
+      };
+    }
+
+    // Dạng số lượng ở đầu dòng: "5 thùng dầu ăn 1L"
+    const leadMatch = rawLine.match(/^(\d+(?:[.,]\d+)?)\s*(thùng|thung|kiện|kien|lốc|loc|chai|can|gói|goi|hộp|hop|lon|cây|cay|bịch|bich|cái|cai|kg|lít|lit)?\s+(.+)$/i);
+    if (leadMatch) {
+      return {
+        rawLine,
+        code: '',
+        name: leadMatch[3].trim(),
+        qty: Number(leadMatch[1].replace(',', '.')) || 1,
+        unit: leadMatch[2] || '',
+        note: ''
+      };
+    }
+
+    return { rawLine, code: '', name: rawLine, qty: 1, unit: '', note: 'Chưa nhận rõ số lượng, cần kiểm tra' };
+  });
+
+  ddCreatePickingSession(parsed, 'Bảng kê dán văn bản', '', false);
+};
+
+async function ddHandleInvoicePhotoFile(ev) {
+  const file = ev.target.files?.[0];
+  ev.target.value = '';
+  if (!file) return;
+  const appendMode = Boolean(window._ddAppendInvoicePage);
+  window._ddAppendInvoicePage = false;
+
+  ddOpenWarehouseModal('<i class="fa-solid fa-robot fa-bounce"></i> AI Đang Đọc Ảnh Toa Hàng', `
+    <div style="text-align:center; padding:36px 12px; color:var(--text-muted); font-weight:700;">
+      <i class="fa-solid fa-spinner fa-spin fa-2x" style="color:var(--primary); margin-bottom:10px;"></i><br>
+      Đang bóc tách từng dòng hàng, số lượng & đơn vị tính từ ảnh toa...
+    </div>
+  `, false);
+
+  try {
+    const [aiImageUrl, lightPreviewUrl] = await Promise.all([
+      ddCompressTempImageForAi(file, 1450, 0.80),
+      ddCompressTempImageForAi(file, 900, 0.55)
+    ]);
+    const ai = await ddCallAiScanEndpoint('invoice', aiImageUrl);
+    const items = Array.isArray(ai.items) ? ai.items : [];
+    if (items.length === 0) {
+      throw new Error('AI không tìm thấy dòng hàng hóa nào rõ ràng trong ảnh này. Hãy chụp thẳng, đủ sáng hơn.');
+    }
+    ddCreatePickingSession(items, ai.docTitle || 'Toa chụp ảnh', lightPreviewUrl, appendMode);
+    playSystemSound('success');
+  } catch (err) {
+    ddOpenWarehouseModal('<i class="fa-solid fa-triangle-exclamation" style="color:var(--rose);"></i> Lỗi Đọc Ảnh Toa', `
+      <div style="color:var(--rose); font-weight:700; font-size:13.5px; margin-bottom:14px;">${window.escHtml(err.message)}</div>
+      <div style="display:flex; gap:8px;">
+        <button type="button" class="btn btn-blue" style="flex:1; justify-content:center;" onclick="document.getElementById('ddWhInvoiceImgInput').click()">Chụp lại ảnh toa</button>
+        <button type="button" class="sales-ghost-btn" onclick="ddOpenInvoiceInputModal()">Quay lại</button>
+      </div>
+    `, false);
+  }
+}
+
+function ddCheckScannedProductAgainstPicking(prodObj, scannedBarcode) {
+  const session = ddReadLocalJson(DD_PICK_STORAGE_KEY, null);
+  if (!session || !Array.isArray(session.items)) return;
+
+  const targetUp = String(prodObj.code || '').trim().toUpperCase();
+  const rootTarget = typeof window.getProductImageKey === 'function' ? window.getProductImageKey(targetUp) : targetUp;
+
+  const hitIdx = session.items.findIndex(it => {
+    const c = String(it.matchedCode || it.code || '').trim().toUpperCase();
+    if (!c) return false;
+    const r = typeof window.getProductImageKey === 'function' ? window.getProductImageKey(c) : c;
+    return c === targetUp || (rootTarget && r === rootTarget);
+  });
+
+  if (hitIdx === -1) {
+    playSystemSound('error');
+    alert(`⚠️ CẢNH BÁO LẤY NHẦM HÀNG!\nSản phẩm [${prodObj.code}] ${prodObj.name}\nKHÔNG CÓ trong toa hàng đang soạn này!`);
+    ddRenderPickingBoard(session);
+    return;
+  }
+
+  const item = session.items[hitIdx];
+  item.status = 'done';
+  item.shortNote = '';
+  ddPersistPickingSession(session);
+  playSystemSound('success');
+  triggerHaptic(35);
+  showToast(`✓ Đúng hàng! Đã tích xong [${prodObj.code}] ${prodObj.name}`, 'success', 2600);
+  ddRenderPickingBoard(session);
+}
+
+window.ddSetPickingFilter = function(mode) {
+  _ddPickingFilterMode = mode || 'all';
+  const s = ddReadLocalJson(DD_PICK_STORAGE_KEY, null);
+  if (s) ddRenderPickingBoard(s);
+};
+
+function ddRenderPickingBoard(session) {
+  if (!session || !Array.isArray(session.items)) return;
+  const prodByCode = new Map();
+  products.forEach(p => prodByCode.set(String(p.code || '').trim().toUpperCase(), p));
+
+  const total = session.items.length;
+  const doneCnt = session.items.filter(x => x.status === 'done').length;
+  const shortCnt = session.items.filter(x => x.status === 'short').length;
+  const unmatchedCnt = session.items.filter(x => x.matchLevel === 'unmatched').length;
+  const remainCnt = total - doneCnt;
+  const pct = total > 0 ? Math.round((doneCnt / total) * 100) : 0;
+
+  const indexed = session.items
+    .map((item, idx) => ({ item, idx }))
+    .filter(({ item }) => {
+      if (_ddPickingFilterMode === 'remain') return item.status !== 'done';
+      if (_ddPickingFilterMode === 'short') return item.status === 'short';
+      if (_ddPickingFilterMode === 'unmatched') return item.matchLevel === 'unmatched';
+      return true;
+    })
+    .sort((a, b) => {
+      const rank = (x) => x.status === 'done' ? 2 : (x.status === 'short' ? 0 : 1);
+      return (rank(a.item) - rank(b.item)) || (a.idx - b.idx);
+    });
+
+  const cardsHtml = indexed.map(({ item, idx }) => {
+    const p = prodByCode.get(String(item.matchedCode || item.code || '').trim().toUpperCase()) || null;
+    const thumb = p && typeof window.getProductImage === 'function' ? window.getProductImage(p.code) : '';
+    const isDone = item.status === 'done';
+    const isShort = item.status === 'short';
+
+    const leftCol = isDone ? '#10B981' : (isShort ? '#E11D48' : (item.matchLevel === 'exact' ? '#2563EB' : (item.matchLevel === 'fuzzy' ? '#D97706' : '#E11D48')));
+    const matchBadge = item.matchLevel === 'exact'
+      ? `<span style="background:rgba(16,185,129,0.12); color:#047857; padding:1px 7px; border-radius:6px; font-size:10.5px; font-weight:800;">✓ Khớp chuẩn</span>`
+      : (item.matchLevel === 'fuzzy'
+        ? `<span style="background:rgba(217,119,6,0.14); color:#B45309; padding:1px 7px; border-radius:6px; font-size:10.5px; font-weight:800;">? Gợi ý gần</span>`
+        : `<span style="background:rgba(225,29,72,0.12); color:#BE123C; padding:1px 7px; border-radius:6px; font-size:10.5px; font-weight:800;">! Chưa khớp</span>`);
+
+    return `
+      <div style="background:var(--card-bg); border:1px solid var(--card-border); border-left:5px solid ${leftCol}; border-radius:12px; padding:10px 12px; margin-bottom:8px; opacity:${isDone ? '0.62' : '1'};">
+        <div style="display:flex; gap:10px; align-items:flex-start;">
+          ${thumb
+            ? `<img src="${thumb}" onclick="openImageLightbox('${window.escJsStr(thumb)}', '${window.escJsStr(item.name)}')" style="width:56px; height:56px; object-fit:cover; border-radius:9px; flex-shrink:0; cursor:zoom-in; background:#fff; border:1px solid var(--card-border);">`
+            : `<div style="width:56px; height:56px; border-radius:9px; background:var(--bg-dark); border:1px dashed var(--card-border); display:flex; align-items:center; justify-content:center; color:var(--text-muted); font-size:18px; flex-shrink:0;"><i class="fa-solid fa-box"></i></div>`}
+
+          <div style="flex:1; min-width:0;">
+            <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap; margin-bottom:3px;">
+              <span style="background:var(--prod-code-bg); color:var(--prod-code-color); padding:1px 7px; border-radius:5px; font-size:11px; font-weight:900;">${window.escHtml(item.code || 'CHƯA MÃ')}</span>
+              ${matchBadge}
+            </div>
+            <div style="font-size:14.5px; font-weight:800; color:var(--text-main); line-height:1.3; ${isDone ? 'text-decoration:line-through;' : ''}">
+              ${window.escHtml(item.name)}
+            </div>
+            <div style="font-size:11.5px; color:var(--text-muted); margin-top:2px;">Toa gốc: <i>${window.escHtml(item.rawLine)}</i></div>
+            <div style="margin-top:5px; padding:5px 8px; background:var(--bg-dark); border-radius:8px; display:inline-block;">
+              Soạn: ${ddFormatPickingQty(item.qty, item.unit, p)}
+            </div>
+            ${item.note ? `<div style="font-size:11.5px; color:#B45309; font-weight:700; margin-top:4px;"><i class="fa-solid fa-triangle-exclamation"></i> ${window.escHtml(item.note)}</div>` : ''}
+            ${item.shortNote ? `<div style="font-size:12px; color:#BE123C; font-weight:800; margin-top:4px; background:rgba(225,29,72,0.08); padding:4px 8px; border-radius:6px;">⚠ Thiếu hàng: ${window.escHtml(item.shortNote)}</div>` : ''}
+          </div>
+        </div>
+
+        <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:9px; padding-top:8px; border-top:1px dashed var(--card-border);">
+          <button type="button" class="btn btn-sm ${isDone ? '' : 'btn-green'}" onclick="ddTogglePickItemDone(${idx})" style="flex:1; justify-content:center; font-weight:800;">
+            <i class="fa-solid ${isDone ? 'fa-rotate-left' : 'fa-check'}"></i> ${isDone ? 'Bỏ tích' : 'Đã lấy'}
+          </button>
+          <button type="button" class="sales-ghost-btn" onclick="ddMarkPickItemShort(${idx})" style="color:${isShort ? '#fff' : '#E11D48'}; background:${isShort ? '#E11D48' : 'var(--bg-dark)'}; border-color:rgba(225,29,72,0.3);">
+            <i class="fa-solid fa-triangle-exclamation"></i> Thiếu
+          </button>
+          <button type="button" class="sales-ghost-btn" onclick="ddEditPickItemQty(${idx})" title="Sửa số lượng nếu AI đọc lệch">
+            <i class="fa-solid fa-pen"></i> SL
+          </button>
+          <button type="button" class="sales-ghost-btn" onclick="ddReassignPickItemModal(${idx})" style="color:var(--primary);" title="Đổi sản phẩm & tự học tên gọi tắt">
+            <i class="fa-solid fa-repeat"></i> Đổi SP
+          </button>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  ddOpenWarehouseModal('<i class="fa-solid fa-clipboard-check"></i> Bảng Soạn Hàng Trực Quan', `
+    <div style="position:sticky; top:0; z-index:10; background:var(--card-bg); border:1px solid var(--card-border); border-radius:12px; padding:10px 12px; margin-bottom:10px; box-shadow:0 4px 12px rgba(0,0,0,0.06);">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px;">
+        <div style="font-size:13.5px; font-weight:900;">
+          Đã lấy: <span style="color:var(--emerald);">${doneCnt}/${total}</span> • Còn: <span style="color:var(--primary);">${remainCnt}</span>${shortCnt > 0 ? ` • Thiếu: <span style="color:var(--rose);">${shortCnt}</span>` : ''}
+        </div>
+        <span style="font-size:12px; font-weight:900; color:${pct === 100 ? 'var(--emerald)' : 'var(--primary)'};">${pct}%</span>
+      </div>
+      <div style="height:6px; background:rgba(148,163,184,0.22); border-radius:999px; overflow:hidden; margin-bottom:8px;">
+        <div style="width:${pct}%; height:100%; background:${pct === 100 ? '#10B981' : '#2563EB'}; transition:width 0.25s;"></div>
+      </div>
+
+      <div style="display:flex; gap:5px; flex-wrap:wrap; margin-bottom:8px;">
+        <button type="button" class="btn btn-blue btn-sm" onclick="ddStartBarcodeScanner('pick')"><i class="fa-solid fa-barcode"></i> Quét kiểm</button>
+        ${session.previewUrl ? `<button type="button" class="sales-ghost-btn" onclick="ddViewPickingInvoiceImg()"><i class="fa-solid fa-image" style="color:var(--primary);"></i> Ảnh toa</button>` : ''}
+        <button type="button" class="sales-ghost-btn" onclick="window._ddAppendInvoicePage=true; document.getElementById('ddWhInvoiceImgInput').click();" title="Chụp nối thêm trang 2 của toa"><i class="fa-solid fa-plus" style="color:var(--emerald);"></i> Trang sau</button>
+        <button type="button" class="sales-ghost-btn" onclick="ddCopyPickingSummaryZalo()"><i class="fa-solid fa-copy" style="color:var(--amber);"></i> Copy Zalo</button>
+        <button type="button" class="sales-ghost-btn" onclick="ddOpenInvoiceInputModal()" style="margin-left:auto;">Toa mới</button>
+      </div>
+
+      <div class="sales-seg-track">
+        <button type="button" class="sales-seg-btn ${_ddPickingFilterMode === 'all' ? 'active' : ''}" onclick="ddSetPickingFilter('all')">Tất cả (${total})</button>
+        <button type="button" class="sales-seg-btn ${_ddPickingFilterMode === 'remain' ? 'active' : ''}" onclick="ddSetPickingFilter('remain')">Còn (${remainCnt})</button>
+        <button type="button" class="sales-seg-btn ${_ddPickingFilterMode === 'short' ? 'active' : ''}" onclick="ddSetPickingFilter('short')">Thiếu (${shortCnt})</button>
+        ${unmatchedCnt > 0 ? `<button type="button" class="sales-seg-btn ${_ddPickingFilterMode === 'unmatched' ? 'active' : ''}" onclick="ddSetPickingFilter('unmatched')">Lỗi mã (${unmatchedCnt})</button>` : ''}
+      </div>
+    </div>
+
+    ${cardsHtml || `<div style="text-align:center; padding:30px; color:var(--text-muted); font-weight:700;">Không có dòng hàng nào trong mục lọc này.</div>`}
+  `, true);
+}
+
+window.ddTogglePickItemDone = function(idx) {
+  const s = ddReadLocalJson(DD_PICK_STORAGE_KEY, null);
+  if (!s || !s.items[idx]) return;
+  const item = s.items[idx];
+  item.status = item.status === 'done' ? 'pending' : 'done';
+  if (item.status === 'done') item.shortNote = '';
+  ddPersistPickingSession(s);
+  triggerHaptic(15);
+  ddRenderPickingBoard(s);
+};
+
+window.ddMarkPickItemShort = function(idx) {
+  const s = ddReadLocalJson(DD_PICK_STORAGE_KEY, null);
+  if (!s || !s.items[idx]) return;
+  const item = s.items[idx];
+  const note = prompt(`Nhập ghi chú thiếu hàng cho [${item.name}] (VD: Kho chỉ còn 2 thùng, thiếu 3 thùng):`, item.shortNote || 'Hết hàng trong kho');
+  if (note === null) return;
+  item.status = 'short';
+  item.shortNote = String(note || 'Thiếu hàng').trim();
+  ddPersistPickingSession(s);
+  ddRenderPickingBoard(s);
+};
+
+window.ddEditPickItemQty = function(idx) {
+  const s = ddReadLocalJson(DD_PICK_STORAGE_KEY, null);
+  if (!s || !s.items[idx]) return;
+  const item = s.items[idx];
+  const newQtyRaw = prompt(`Sửa số lượng cho [${item.name}] (hiện tại: ${item.qty} ${item.unit}):`, String(item.qty));
+  if (newQtyRaw === null) return;
+  const num = Number(String(newQtyRaw).replace(',', '.').trim());
+  if (isNaN(num) || num <= 0) return alert('Số lượng phải lớn hơn 0!');
+  const newUnit = prompt(`Đơn vị tính (vd: thùng, chai, gói, lốc...):`, item.unit || '');
+  item.qty = num;
+  if (newUnit !== null) item.unit = newUnit.trim();
+  ddPersistPickingSession(s);
+  ddRenderPickingBoard(s);
+};
+
+window.ddReassignPickItemModal = function(idx) {
+  const s = ddReadLocalJson(DD_PICK_STORAGE_KEY, null);
+  if (!s || !s.items[idx]) return;
+  const item = s.items[idx];
+  window.ddOpenProductPickerOverlay('Chọn đúng vật tư trong kho', item.code || item.name || '', async (p) => {
+    item.code = p.code || '';
+    item.matchedCode = p.code || '';
+    item.name = p.name || item.name;
+    if (!item.unit && p.dvt) item.unit = p.dvt;
+    item.matchLevel = 'exact';
+    await ddSaveLearnedMeta(p.code, { alias: item.rawLine });
+    ddPersistPickingSession(s);
+    ddRenderPickingBoard(s);
+    showToast(`Đã gán & tự học [${p.code}] cho lần sau!`, 'success', 2000);
+  });
+};
+
+window.ddViewPickingInvoiceImg = function() {
+  const s = ddReadLocalJson(DD_PICK_STORAGE_KEY, null);
+  if (s && s.previewUrl) {
+    window.openImageLightbox(s.previewUrl, s.docTitle || 'Ảnh toa hàng gốc');
+  }
+};
+
+window.ddCopyPickingSummaryZalo = async function() {
+  const s = ddReadLocalJson(DD_PICK_STORAGE_KEY, null);
+  if (!s || !Array.isArray(s.items)) return;
+  const total = s.items.length;
+  const doneCnt = s.items.filter(x => x.status === 'done').length;
+  const shorts = s.items.filter(x => x.status === 'short');
+  const remains = s.items.filter(x => x.status === 'pending');
+
+  const lines = [
+    `📋 BÁO CÁO SOẠN HÀNG: ${s.docTitle || 'Toa kho'}`,
+    `✅ Đã soạn xong: ${doneCnt}/${total} mã`
+  ];
+  if (shorts.length > 0) {
+    lines.push(`⚠️ HÀNG THIẾU / HẾT (${shorts.length} mã):`);
+    shorts.forEach((it, i) => lines.push(`${i + 1}. [${it.code || '?'}] ${it.name} (Toa: ${it.qty} ${it.unit}) -> ${it.shortNote || 'Thiếu hàng'}`));
+  }
+  if (remains.length > 0) {
+    lines.push(`⏳ CHƯA SOẠN (${remains.length} mã):`);
+    remains.forEach((it, i) => lines.push(`${i + 1}. [${it.code || '?'}] ${it.name} - ${it.qty} ${it.unit}`));
+  }
+
+  const text = lines.join('\n');
+  try {
+    await navigator.clipboard.writeText(text);
+    alert('✅ Đã copy báo cáo soạn hàng! Mở Zalo và dán gửi ngay.');
+  } catch (_) {
+    prompt('Copy báo cáo bên dưới để gửi Zalo:', text);
   }
 };
 </script>
