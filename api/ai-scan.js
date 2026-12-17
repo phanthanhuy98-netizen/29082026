@@ -138,8 +138,8 @@ function normalizeProductData(parsed) {
 
 function formatFriendlyGeminiError(rawMsg, statusCode) {
   const msg = String(rawMsg || '').trim();
-  if (statusCode === 429 || /quota|rate|resource_exhausted/i.test(msg)) {
-    return 'Hệ thống nhận diện đang tạm quá tải lượt gọi, vui lòng đợi vài giây rồi thử lại.';
+  if (statusCode === 429 || statusCode === 503 || /quota|rate|resource_exhausted|high demand|overloaded|unavailable/i.test(msg)) {
+    return 'Máy chủ nhận diện đang bận tạm thời, bạn đợi 3–5 giây rồi thử lại nhé.';
   }
   if (/api key|permission_denied|unauthenticated|api_key_invalid/i.test(msg)) {
     return 'Khóa kết nối nhận diện chưa hợp lệ hoặc chưa được cấu hình trên máy chủ.';
@@ -397,8 +397,8 @@ module.exports = async function handler(req, res) {
 
     const modelsToTry =
       mode === 'invoice'
-        ? Array.from(new Set(['gemini-2.5-flash', process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite'].filter(Boolean)))
-        : Array.from(new Set([process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite', 'gemini-2.5-flash'].filter(Boolean)));
+        ? Array.from(new Set(['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash', process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite'].filter(Boolean)))
+        : Array.from(new Set([process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite', 'gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash'].filter(Boolean)));
 
     let parsed = null;
     let lastErr = null;
