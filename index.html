@@ -26924,6 +26924,11 @@ async function ddSaveLearnedMeta(prodCode, { barcode = '', alias = '' }) {
 
   const cleanBc = String(barcode || '').trim();
   if (cleanBc && cleanBc.toUpperCase() !== codeUp && !map[codeUp].barcodes.includes(cleanBc)) {
+    const existingOwner = ddFindProductByExactCodeOrBarcode(cleanBc);
+    if (existingOwner && String(existingOwner.code || '').trim().toUpperCase() !== codeUp) {
+      alert(`⛔ Mã vạch [${cleanBc}] đang được gắn cho [${existingOwner.code}] ${existingOwner.name}. Vui lòng gỡ ở mã cũ trước!`);
+      return false;
+    }
     map[codeUp].barcodes.push(cleanBc);
     changed = true;
   }
@@ -27142,8 +27147,9 @@ function ddFindProductByExactCodeOrBarcode(rawCode) {
 
   for (const entry of productIndexMap.values()) {
     const p = entry.product;
+    if (!isProductAllowedByCompanyDvt(p)) continue;
     if (String(p.code || '').trim().toLowerCase() === cleanLower) return p;
-    const bcs = entry.barcodes || window.ddGetProductBarcodes(p.code);
+    const bcs = window.ddGetProductBarcodes(p.code);
     if (bcs.some(b => String(b).trim().toLowerCase() === cleanLower)) return p;
   }
   return null;
@@ -27992,28 +27998,25 @@ function ddExtractPackAndSplit(it, prodObj) {
 }
 
 function ddMatchInvoiceLine(line) {
-  // 1. Khớp trực tiếp theo cột Mã SP / Mã vạch
   const erpCode = String(line.code || '').trim();
   if (erpCode) {
     const exact = ddFindProductByExactCodeOrBarcode(erpCode);
     if (exact) return { product: exact, matchLevel: 'exact' };
   }
 
-  // 2. Dò mã sản phẩm thật (chứa chữ số) xuất hiện ngay trong tên / câu chat (vd: "3 cây 11SGB/")
   const inlineRawTokens = String((line.name || '') + ' ' + (line.rawLine || '')).split(/\s+/);
   for (let i = 0; i < inlineRawTokens.length; i++) {
     const t0 = inlineRawTokens[i].trim();
-    if (!t0 || !/\d/.test(t0)) continue;
+    if (t0.length < 3 || !/\d/.test(t0)) continue;
     const hit0 = ddFindProductByExactCodeOrBarcode(t0);
     if (hit0) return { product: hit0, matchLevel: 'exact' };
     const t1 = t0.replace(/^[\[(]+|[,:;.)\]]+$/g, '');
-    if (t1 && t1 !== t0) {
+    if (t1.length >= 3 && t1 !== t0) {
       const hit1 = ddFindProductByExactCodeOrBarcode(t1);
       if (hit1) return { product: hit1, matchLevel: 'exact' };
     }
   }
 
-  // 3. Khớp chính xác theo tên chuẩn hoặc tên tự học (aliases)
   const cleanName = ddCleanInvoiceItemName(line.name || line.rawLine || '', erpCode);
   const cleanNorm = ddNormForMatch(cleanName);
   if (cleanNorm) {
@@ -28026,11 +28029,21 @@ function ddMatchInvoiceLine(line) {
     }
   }
 
-  // 4. So khớp thông minh theo từ đặc trưng + dung tích/khối lượng + ưu tiên đúng ĐVT
   const words = Array.from(new Set(cleanNorm.split(' ').filter(t => t.length >= 2 && !DD_SEARCH_STOPWORDS.has(t))));
   const alphaWords = words.filter(t => /^[a-z]+$/.test(t) && !['mi','dau','nuoc','bot','banh','keo','sua'].includes(t));
   const digitWords = words.filter(t => /\d/.test(t));
   if (alphaWords.length === 0) return { product: null, matchLevel: 'unmatched' };
+
+  const matchDigitBoundary = (hay, tk) => {
+    let pos = hay.indexOf(tk);
+    while (pos !== -1) {
+      const prevCh = pos > 0 ? hay[pos - 1] : ' ';
+      const nextCh = pos + tk.length < hay.length ? hay[pos + tk.length] : ' ';
+      if (!/[0-9]/.test(prevCh) && !/[a-z0-9]/.test(nextCh)) return true;
+      pos = hay.indexOf(tk, pos + 1);
+    }
+    return false;
+  };
 
   const wantCarton = Number(line.cartons || 0) > 0 || ['thung', 'kien', 'th', 'thg'].includes(ddNormStr(line.unit || ''));
   let best = null;
@@ -28040,12 +28053,17 @@ function ddMatchInvoiceLine(line) {
     const p = entry.product;
     if (!isProductAllowedByCompanyDvt(p)) continue;
     const hay = ddNormForMatch((p.code || '') + ' ' + (p.name || '') + ' ' + (entry.aliases || []).join(' '));
+    const hayWords = hay.split(' ').filter(Boolean);
+    const hayWordSet = new Set(hayWords);
 
     let alphaHits = 0;
     let alphaScore = 0;
     let matchedChars = 0;
     alphaWords.forEach(w => {
-      if (hay.includes(w)) {
+      const matched = w.length <= 3
+        ? hayWordSet.has(w)
+        : (hayWordSet.has(w) || hayWords.some(hw => hw.startsWith(w)));
+      if (matched) {
         alphaHits++;
         matchedChars += w.length;
         alphaScore += (w.length >= 5 ? 3 : 2);
@@ -28056,7 +28074,10 @@ function ddMatchInvoiceLine(line) {
     if (alphaHits < minAlphaNeed || (alphaHits / alphaWords.length) < 0.55 || matchedChars < 4) continue;
 
     let digitScore = 0;
-    digitWords.forEach(d => { if (hay.includes(d)) digitScore += 2; });
+    digitWords.forEach(d => {
+      if (matchDigitBoundary(hay, d)) digitScore += 3;
+      else digitScore -= 1;
+    });
 
     let unitBonus = 0;
     const dvtNorm = ddNormStr(p.dvt || '');
@@ -28107,7 +28128,7 @@ function ddCreatePickingSession(rawItems, docTitle, previewUrl, appendToExisting
       cartons: packInfo.cartons,
       oddQty: packInfo.oddQty,
       packSize: packInfo.packSize,
-      unit: String(it.unit || (isExact ? matched.product.dvt : '')).trim(),
+      unit: packInfo.unit,
       note: String(it.note || '').trim(),
       mathWarning: String(it.mathWarning || '').trim(),
       status: 'pending',
@@ -28189,7 +28210,7 @@ function ddLocalFallbackParseText(raw) {
   const noiseRe = /^(chào|chao|alo|cảm\s*ơn|cam\s*on|thanks|tổng|tong\s*cong|cộng|cong|thành\s*tiền|chiết\s*khấu|vat|sđt|sdt|địa\s*chỉ|dia\s*chi|giao\s*(trước|sau|lúc|chiều|sáng)|stk|ngân\s*hàng|stt\b|tt\b)/i;
   const segments = raw
     .split(/\r?\n/)
-    .flatMap(l => l.includes('\t') ? [l] : l.split(/\s*[;,]\s*/))
+    .flatMap(l => l.includes('\t') ? [l] : l.split(/\s*;\s*|,\s+/))
     .map(x => x.replace(/^\s*(?:\[\d{1,2}:\d{2}[^\]]*\]|\d{1,3}[.)]|[-•*+])\s*/, '').trim())
     .filter(x => x.length >= 2 && !noiseRe.test(x) && !/^(0|\+84)\d{8,10}$/.test(x.replace(/[\s.-]/g, '')));
 
@@ -28599,7 +28620,9 @@ function ddCheckScannedProductAgainstPicking(prodObj, stayInCamera = false) {
 }
 
 function ddFormatPickQtyText(item) {
-  const unitLabel = item.unit || 'lẻ';
+  const rawU = String(item.unit || '').trim();
+  const isLargeU = ['thung', 'kien', 'th', 'thg', 'bao', 'ket'].includes(ddNormStr(rawU));
+  const unitLabel = (!rawU || isLargeU) ? 'đv' : rawU;
   const cartons = Number(item.cartons || 0);
   const oddQty = Number(item.oddQty || 0);
   const packSize = Number(item.packSize || 0);
@@ -28646,11 +28669,14 @@ window.ddConfirmSuggestedPickItem = async function(idx) {
   await ddSaveLearnedMeta(p.code, { barcode: item.erpCode || '', alias: item.invoiceName || '' });
   ddPersistPickingSession(s);
   ddRenderPickingBoard(s);
-  showToast('Đã liên kết mã [' + p.code + '] cho toàn kho.', 'success', 2000);
+  showToast(ddCanManageProductCodes() ? ('Đã liên kết mã [' + p.code + '] cho toàn kho.') : ('Đã chọn mã [' + p.code + '] cho toa hiện tại.'), 'success', 2200);
 };
 
 function ddRenderPickingBoard(session) {
   if (!session || !Array.isArray(session.items)) return;
+  const prevScrollEl = document.getElementById('ddWhModalScrollBody');
+  const prevScrollTop = (prevScrollEl && document.getElementById('ddWhModalTitleEl')?.textContent?.includes('Danh Sách Soạn Hàng'))
+    ? prevScrollEl.scrollTop : 0;
   const prodByCode = new Map();
   products.forEach(p => prodByCode.set(String(p.code || '').trim().toUpperCase(), p));
 
@@ -28776,6 +28802,10 @@ function ddRenderPickingBoard(session) {
     cardsHtml || `<div style="text-align:center; padding:32px; color:var(--text-muted); font-weight:700;">Không có dòng hàng nào trong mục lọc này.</div>`,
     { isFullscreen: true, subHeadHtml }
   );
+  if (prevScrollTop > 0) {
+    const newScrollEl = document.getElementById('ddWhModalScrollBody');
+    if (newScrollEl) newScrollEl.scrollTop = prevScrollTop;
+  }
 }
 
 window.ddTogglePickItemDone = function(idx) {
