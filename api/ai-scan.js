@@ -131,8 +131,7 @@ function formatFriendlyGeminiError(rawMsg, statusCode) {
 
 async function callGemini(model, apiKey, systemPrompt, userPrompt, mimeType, base64Data) {
   const cleanModel = String(model || 'gemini-3.5-flash-lite').trim();
-  const baseHost = '[https://generativelanguage.googleapis.com](https://generativelanguage.googleapis.com)';
-  const endpoint = baseHost + '/v1beta/models/' + encodeURIComponent(cleanModel) + ':generateContent';
+  const endpoint = '[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/)' + encodeURIComponent(cleanModel) + ':generateContent';
 
   const geminiRes = await fetch(endpoint, {
     method: 'POST',
