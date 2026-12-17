@@ -26822,20 +26822,24 @@ function ddGetTodayVnYmd() {
 
 function ddEnsureHiddenFileInputs() {
   const specs = [
-    { id: 'ddWhBarcodeFileInput', handler: ddHandleBarcodePhotoFile, useCamera: false },
-    { id: 'ddWhPhotoScanInput',   handler: ddHandleProductAiPhotoFile, useCamera: false },
-    { id: 'ddWhInvoiceImgInput',  handler: ddHandleInvoicePhotoFile, useCamera: false }
+    { id: 'ddWhBarcodeFileInput', handler: ddHandleBarcodePhotoFile, useCamera: false, multiple: false },
+    { id: 'ddWhPhotoScanInput',   handler: ddHandleProductAiPhotoFile, useCamera: false, multiple: false },
+    { id: 'ddWhInvoiceImgInput',  handler: ddHandleInvoicePhotoFile, useCamera: false, multiple: true }
   ];
-  specs.forEach(({ id, handler, useCamera }) => {
-    if (!document.getElementById(id)) {
-      const inp = document.createElement('input');
+  specs.forEach(({ id, handler, useCamera, multiple }) => {
+    let inp = document.getElementById(id);
+    if (!inp) {
+      inp = document.createElement('input');
       inp.type = 'file';
       inp.id = id;
       inp.accept = 'image/*';
       if (useCamera) inp.setAttribute('capture', 'environment');
+      if (multiple) inp.setAttribute('multiple', 'multiple');
       inp.style.display = 'none';
       inp.addEventListener('change', handler);
       document.body.appendChild(inp);
+    } else if (multiple) {
+      inp.setAttribute('multiple', 'multiple');
     }
   });
 }
@@ -28004,7 +28008,7 @@ function ddSavePickingImgs(urls) {
     localStorage.removeItem(DD_PICK_IMGS_KEY);
     return;
   }
-  const trimmed = urls.slice(-4);
+  const trimmed = urls.slice(-6);
   if (!ddWriteLocalJson(DD_PICK_IMGS_KEY, { savedAt: Date.now(), urls: trimmed })) {
     ddWriteLocalJson(DD_PICK_IMGS_KEY, { savedAt: Date.now(), urls: trimmed.slice(-1) });
   }
@@ -28213,8 +28217,11 @@ function ddCreatePickingSession(rawItems, docTitle, previewUrl, appendToExisting
   });
 
   const old = appendToExisting ? ddReadLocalJson(DD_PICK_STORAGE_KEY, null) : null;
+  const addImgs = Array.isArray(previewUrl)
+    ? previewUrl.filter(Boolean)
+    : (previewUrl ? [previewUrl] : []);
   const oldImgs = appendToExisting ? ddGetSavedPickingImgs() : [];
-  if (previewUrl) ddSavePickingImgs([...oldImgs, previewUrl]);
+  if (addImgs.length > 0) ddSavePickingImgs([...oldImgs, ...addImgs]);
   else if (!appendToExisting) ddSavePickingImgs([]);
 
   const session = (old && Array.isArray(old.items))
@@ -28600,52 +28607,128 @@ window.ddConfirmPastedPreview = function() {
   playSystemSound('success');
 };
 
-async function ddProcessInvoiceImageBlob(file, appendMode = false) {
-  if (!file) return;
+async function ddProcessInvoiceImageBatch(fileList, appendMode = false) {
+  const rawFiles = Array.from(fileList || []).filter(Boolean);
+  if (rawFiles.length === 0) return;
 
-  ddOpenWarehouseModal('<i class="fa-solid fa-clipboard-list" style="color:#059669;"></i> Đang Đọc Bảng Kê', `
-    <div style="text-align:center; padding:36px 12px; color:var(--text-muted); font-weight:700; line-height:1.6;">
+  const MAX_BATCH = 6;
+  const files = rawFiles.slice(0, MAX_BATCH);
+  if (rawFiles.length > MAX_BATCH) {
+    showToast(`Tối đa ${MAX_BATCH} ảnh mỗi lượt — hệ thống đang đọc ${MAX_BATCH} ảnh đầu tiên.`, 'warning', 3200);
+  }
+
+  const total = files.length;
+  const startedAt = Date.now();
+
+  ddOpenWarehouseModal('<i class="fa-solid fa-bolt" style="color:#D97706;"></i> Đang Đọc Bảng Kê Siêu Tốc', `
+    <div style="text-align:center; padding:28px 12px; color:var(--text-muted); font-weight:700; line-height:1.6;">
       <i class="fa-solid fa-spinner fa-spin fa-2x" style="color:var(--primary); margin-bottom:10px;"></i><br>
-      Đang đọc mã hàng, số Kiện / Lẻ và đối chiếu toán học...
+      <div id="ddMultiScanProgText" style="color:var(--text-main); font-size:13.5px; font-weight:800;">
+        ${total > 1 ? `Đang đọc song song ${total} trang (0/${total})...` : 'Đang đọc mã hàng & số lượng...'}
+      </div>
+      ${total > 1 ? `
+        <div style="height:6px; background:rgba(148,163,184,0.22); border-radius:999px; overflow:hidden; max-width:260px; margin:12px auto 0;">
+          <div id="ddMultiScanProgBar" style="width:8%; height:100%; background:#2563EB; transition:width 0.2s;"></div>
+        </div>
+      ` : ''}
     </div>
   `);
 
-  try {
-    const { aiUrl: aiImageUrl, previewUrl: lightPreviewUrl } = await ddPrepareImageUrlsForAi(file, 1550, 0.82, 850);
-    const ai = await ddCallAiScanEndpoint('invoice', aiImageUrl);
-    const items = Array.isArray(ai.items) ? ai.items : [];
-    if (items.length === 0) {
-      throw new Error('Không đọc được dòng hàng nào rõ ràng trong ảnh. Vui lòng chụp thẳng và đủ sáng hơn.');
+  const results = new Array(total);
+  let completed = 0;
+  let nextIdx = 0;
+
+  const worker = async () => {
+    while (nextIdx < total) {
+      const cur = nextIdx++;
+      try {
+        const { aiUrl, previewUrl } = await ddPrepareImageUrlsForAi(files[cur], 1280, 0.72, 640);
+        const ai = await ddCallAiScanEndpoint('invoice', aiUrl);
+        results[cur] = {
+          ok: true,
+          docTitle: ai.docTitle || '',
+          items: Array.isArray(ai.items) ? ai.items : [],
+          previewUrl: previewUrl || ''
+        };
+      } catch (err) {
+        results[cur] = { ok: false, error: err?.message || 'Lỗi đọc ảnh' };
+      }
+      completed++;
+      const stEl = document.getElementById('ddMultiScanProgText');
+      const barEl = document.getElementById('ddMultiScanProgBar');
+      if (stEl && total > 1) stEl.textContent = `Đang đọc song song ${total} trang (${completed}/${total})...`;
+      if (barEl) barEl.style.width = Math.max(8, Math.round((completed / total) * 100)) + '%';
     }
-    ddCreatePickingSession(items, ai.docTitle || ('Bảng kê ' + formatDateDDMMYYYY(ddGetTodayVnYmd())), lightPreviewUrl, appendMode);
-    playSystemSound('success');
-  } catch (err) {
+  };
+
+  // Chạy song song tối đa 3 trang cùng lúc để 3 trang đọc nhanh ngang 1 trang
+  const concurrency = Math.min(3, total);
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
+
+  const allItems = [];
+  const allPreviews = [];
+  const failedPages = [];
+  let firstTitle = '';
+  let firstError = '';
+
+  results.forEach((r, idx) => {
+    if (r && r.ok && r.items.length > 0) {
+      allItems.push(...r.items);
+      if (r.previewUrl) allPreviews.push(r.previewUrl);
+      if (!firstTitle && r.docTitle) firstTitle = r.docTitle;
+    } else {
+      failedPages.push(idx + 1);
+      if (!firstError) firstError = r?.error || 'Không đọc rõ dòng hàng nào trong ảnh.';
+    }
+  });
+
+  if (allItems.length === 0) {
     const hasSaved = Boolean(ddReadLocalJson(DD_PICK_STORAGE_KEY, null)?.items?.length);
     ddOpenWarehouseModal('<i class="fa-solid fa-triangle-exclamation" style="color:var(--rose);"></i> Lỗi Đọc Ảnh Toa', `
-      <div style="color:var(--rose); font-weight:700; font-size:13px; margin-bottom:14px; line-height:1.5;">${window.escHtml(err.message)}</div>
+      <div style="color:var(--rose); font-weight:700; font-size:13px; margin-bottom:14px; line-height:1.5;">${window.escHtml(firstError)}</div>
       <div class="wh-scan-actions">
-        <button type="button" class="btn btn-blue" style="justify-content:center; padding:11px;" onclick="ddPasteInvoiceImageFromClipboard(${appendMode})">Dán lại ảnh</button>
+        <button type="button" class="btn btn-blue" style="justify-content:center; padding:11px;" onclick="window._ddAppendInvoicePage=${appendMode}; document.getElementById('ddWhInvoiceImgInput').click();">Chọn lại ảnh</button>
         <button type="button" class="wh-tool-btn" style="flex-direction:row; padding:11px;" onclick="${hasSaved && appendMode ? 'ddResumeSavedPicking()' : 'ddOpenInvoiceInputModal()'}">Quay lại</button>
       </div>
     `);
+    return;
+  }
+
+  ddCreatePickingSession(
+    allItems,
+    firstTitle || ('Bảng kê ' + formatDateDDMMYYYY(ddGetTodayVnYmd())),
+    allPreviews,
+    appendMode
+  );
+  playSystemSound('success');
+
+  const sec = ((Date.now() - startedAt) / 1000).toFixed(1);
+  if (failedPages.length > 0) {
+    showToast(`Xong ${total - failedPages.length}/${total} trang (${sec}s). Trang lỗi: #${failedPages.join(', #')} — bấm Thêm trang để chụp lại.`, 'warning', 4500);
+  } else {
+    showToast(`Đọc xong ${total} trang (${allItems.length} dòng) trong ${sec} giây!`, 'success', 3000);
   }
 }
 
-async function ddHandleInvoicePhotoFile(ev) {
-  const file = ev.target.files?.[0];
-  ev.target.value = '';
+async function ddProcessInvoiceImageBlob(file, appendMode = false) {
   if (!file) return;
+  await ddProcessInvoiceImageBatch([file], appendMode);
+}
+
+async function ddHandleInvoicePhotoFile(ev) {
+  const files = Array.from(ev.target.files || []);
+  ev.target.value = '';
+  if (files.length === 0) return;
   const appendMode = Boolean(window._ddAppendInvoicePage);
   window._ddAppendInvoicePage = false;
-  await ddProcessInvoiceImageBlob(file, appendMode);
+  await ddProcessInvoiceImageBatch(files, appendMode);
 }
 
 window.ddHandleInvoiceDrop = function(ev, appendMode = false) {
   ev.preventDefault();
-  const files = ev.dataTransfer?.files;
-  if (!files || files.length === 0) return;
-  const imgFile = Array.from(files).find(f => f.type && f.type.startsWith('image/')) || files[0];
-  ddProcessInvoiceImageBlob(imgFile, appendMode);
+  const files = Array.from(ev.dataTransfer?.files || []);
+  if (files.length === 0) return;
+  ddProcessInvoiceImageBatch(files, appendMode);
 };
 
 window.ddPasteInvoiceImageFromClipboard = async function(appendMode = false) {
