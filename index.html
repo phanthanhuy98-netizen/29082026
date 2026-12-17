@@ -6023,19 +6023,23 @@ window.filterTabProducts = function(val) {
 
         ${(() => {
           const bcs = typeof window.ddGetProductBarcodes === 'function' ? window.ddGetProductBarcodes(p.code) : [];
-          const bcHtml = bcs.length > 0
-            ? `<div style="display:flex; gap:4px; flex-wrap:wrap; align-items:center;">${bcs.map(b => `<span style="background:rgba(14,165,233,0.1); color:#0369A1; border:1px solid rgba(14,165,233,0.28); padding:1px 7px; border-radius:6px; font-size:11px; font-weight:800;"><i class="fa-solid fa-barcode"></i> ${window.escHtml(b)}</span>`).join('')}</div>`
-            : '';
           const safeCodeJs = window.escJsStr(p.code || '');
+          const bcHtml = bcs.length > 0
+            ? `<div style="display:flex; gap:5px; flex-wrap:wrap; align-items:center;">${bcs.map(b => {
+                const safeBcJs = window.escJsStr(b);
+                const delBtn = canEditImg
+                  ? `<button type="button" onclick="ddRemoveProductBarcode('${safeCodeJs}', '${safeBcJs}')" style="background:none; border:none; color:#E11D48; font-weight:900; cursor:pointer; padding:0 0 0 4px; font-size:12px; line-height:1;" title="Gỡ mã vạch này">×</button>`
+                  : '';
+                return `<span style="display:inline-flex; align-items:center; gap:3px; background:rgba(14,165,233,0.1); color:#0369A1; border:1px solid rgba(14,165,233,0.28); padding:2px 7px; border-radius:6px; font-size:11px; font-weight:800;"><i class="fa-solid fa-barcode"></i> ${window.escHtml(b)}${delBtn}</span>`;
+              }).join('')}</div>`
+            : '';
           return `
             ${bcHtml}
-            <div style="display:flex; gap:6px; justify-content:flex-end; flex-wrap:wrap; border-top:1px dashed var(--card-border); padding-top:8px;">
-              ${currentUser && currentUser.role !== 'viewer' ? `
+            ${canEditImg ? `
+              <div style="display:flex; gap:6px; justify-content:flex-end; flex-wrap:wrap; border-top:1px dashed var(--card-border); padding-top:8px;">
                 <button type="button" class="sales-ghost-btn" onclick="ddStartBarcodeScanner('bind', '${safeCodeJs}')" style="color:#0284C7;">
                   <i class="fa-solid fa-barcode"></i> ${bcs.length > 0 ? 'Thêm mã vạch' : 'Gắn mã vạch'}
                 </button>
-              ` : ''}
-              ${canEditImg ? `
                 <button type="button" class="sales-ghost-btn" onclick="triggerUploadProductImage('${safeCodeJs}')" style="color:var(--primary);">
                   <i class="fa-solid fa-camera"></i> ${prodImg ? 'Đổi ảnh' : 'Gắn ảnh SP'}
                 </button>
@@ -6044,8 +6048,8 @@ window.filterTabProducts = function(val) {
                     <i class="fa-solid fa-trash"></i> Xóa ảnh
                   </button>
                 ` : ''}
-              ` : ''}
-            </div>
+              </div>
+            ` : ''}
           `;
         })()}
       </div>
@@ -26836,6 +26840,10 @@ function ddEnsureHiddenFileInputs() {
   });
 }
 
+function ddCanManageProductCodes() {
+  return Boolean(currentUser && (currentUser.role === 'admin' || currentUser.role === 'manager'));
+}
+
 window.ddGetProductBarcodes = function(prodCode) {
   const codeUp = String(prodCode || '').trim().toUpperCase();
   if (!codeUp) return [];
@@ -26846,7 +26854,7 @@ window.ddGetProductBarcodes = function(prodCode) {
     ...(Array.isArray(p?.barcodes) ? p.barcodes : []),
     ...(p?.barcode ? [String(p.barcode)] : []),
     ...(Array.isArray(extra.barcodes) ? extra.barcodes : [])
-  ].map(x => String(x || '').trim()).filter(Boolean)));
+  ].map(x => String(x || '').trim()).filter(x => x && x.toUpperCase() !== codeUp)));
 };
 
 window.ddGetProductAliases = function(prodCode) {
@@ -26886,10 +26894,9 @@ window.syncProductAliasesOptimized = async function(serverMeta = {}, forceCloud 
         const data = d.data() || {};
         const codeUp = String(data.code || d.id.replace(/__SL__/g, '/')).trim().toUpperCase();
         if (!codeUp) return;
-        const cur = map[codeUp] || { barcodes: [], aliases: [] };
         map[codeUp] = {
-          barcodes: Array.from(new Set([...(cur.barcodes || []), ...(Array.isArray(data.barcodes) ? data.barcodes : [])].filter(Boolean))),
-          aliases: Array.from(new Set([...(cur.aliases || []), ...(Array.isArray(data.aliases) ? data.aliases : [])].filter(Boolean)))
+          barcodes: Array.isArray(data.barcodes) ? data.barcodes.filter(x => x && String(x).trim().toUpperCase() !== codeUp) : [],
+          aliases: Array.isArray(data.aliases) ? data.aliases.filter(Boolean) : []
         };
       });
       ddWriteLocalJson(DD_LEARN_STORAGE_KEY, map);
@@ -26905,8 +26912,9 @@ window.syncProductAliasesOptimized = async function(serverMeta = {}, forceCloud 
   } catch (_) {}
 };
 
-// Lưu tự học 2 lớp: Tức thì localStorage + Đồng bộ bảng productAliases toàn kho (hỗ trợ cả mã có dấu '/')
+// CHỈ Admin / Manager mới được lưu mã vạch & mã ERP tự học
 async function ddSaveLearnedMeta(prodCode, { barcode = '', alias = '' }) {
+  if (!ddCanManageProductCodes()) return;
   const codeUp = String(prodCode || '').trim().toUpperCase();
   if (!codeUp) return;
 
@@ -26915,7 +26923,7 @@ async function ddSaveLearnedMeta(prodCode, { barcode = '', alias = '' }) {
   let changed = false;
 
   const cleanBc = String(barcode || '').trim();
-  if (cleanBc && !map[codeUp].barcodes.includes(cleanBc)) {
+  if (cleanBc && cleanBc.toUpperCase() !== codeUp && !map[codeUp].barcodes.includes(cleanBc)) {
     map[codeUp].barcodes.push(cleanBc);
     changed = true;
   }
@@ -26926,43 +26934,90 @@ async function ddSaveLearnedMeta(prodCode, { barcode = '', alias = '' }) {
     changed = true;
   }
 
-  if (changed) ddWriteLocalJson(DD_LEARN_STORAGE_KEY, map);
+  if (!changed) return;
+  ddWriteLocalJson(DD_LEARN_STORAGE_KEY, map);
 
   const prodObj = products.find(p => String(p.code || '').trim().toUpperCase() === codeUp);
+  const finalBarcodes = window.ddGetProductBarcodes(codeUp);
+  const finalAliases = window.ddGetProductAliases(codeUp);
   if (prodObj) {
-    prodObj.barcodes = window.ddGetProductBarcodes(codeUp);
-    prodObj.aliases = window.ddGetProductAliases(codeUp);
+    prodObj.barcodes = finalBarcodes;
+    prodObj.aliases = finalAliases;
   }
 
   buildProductIndex();
   saveProductsToLocalCache(products).catch(() => {});
 
-  // Đồng bộ toàn kho qua collection productAliases (docId an toàn kể cả mã có '/')
-  if (changed && currentUser && currentUser.role !== 'viewer') {
-    const safeAliasId = ddSafeAliasDocId(codeUp);
-    const nowIso = new Date().toISOString();
-    try {
-      await setDoc(doc(db, 'productAliases', safeAliasId), {
-        code: codeUp,
-        barcodes: prodObj ? prodObj.barcodes : map[codeUp].barcodes,
-        aliases: prodObj ? prodObj.aliases : map[codeUp].aliases,
-        updatedBy: currentUser.code || '',
-        updatedAt: nowIso
-      }, { merge: true });
+  const safeAliasId = ddSafeAliasDocId(codeUp);
+  const nowIso = new Date().toISOString();
+  try {
+    await setDoc(doc(db, 'productAliases', safeAliasId), {
+      code: codeUp,
+      barcodes: finalBarcodes,
+      aliases: finalAliases,
+      updatedBy: currentUser.code || '',
+      updatedAt: nowIso
+    }, { merge: true });
 
-      const newVer = Date.now();
-      localStorage.setItem('productAliasesVersion', newVer);
-      localStorage.setItem('dms_last_sync_prod_aliases', nowIso);
-      updateDoc(doc(db, 'systemMeta', 'version'), { productAliasesVersion: newVer }).catch(() => {});
-    } catch (_) {
-      // Nếu chưa thêm Rules cho productAliases thì vẫn đã lưu thành công trên máy
-    }
-  }
+    const newVer = Date.now();
+    localStorage.setItem('productAliasesVersion', newVer);
+    localStorage.setItem('dms_last_sync_prod_aliases', nowIso);
+    setDoc(doc(db, 'systemMeta', 'version'), { productAliasesVersion: newVer }, { merge: true }).catch(() => {});
+  } catch (_) {}
 
   if (currentTab === 'productsAdmin' && typeof filterTabProducts === 'function') {
     filterTabProducts();
   }
 }
+
+// Gỡ 1 mã vạch bị gắn nhầm (chỉ Admin / Manager)
+window.ddRemoveProductBarcode = async function(prodCode, barcode) {
+  if (!ddCanManageProductCodes()) return alert('⛔ Chỉ Admin hoặc Manager mới có quyền xóa mã vạch!');
+  const codeUp = String(prodCode || '').trim().toUpperCase();
+  const targetBc = String(barcode || '').trim();
+  if (!codeUp || !targetBc) return;
+
+  const ok = await window.showCustomConfirm(
+    'Gỡ Mã Vạch',
+    `Xóa mã vạch [${targetBc}] khỏi sản phẩm [${codeUp}]?`,
+    'fa-trash', 'Xóa mã', 'Hủy'
+  );
+  if (!ok) return;
+
+  const map = ddReadLocalJson(DD_LEARN_STORAGE_KEY, {});
+  const cur = map[codeUp] || { barcodes: [], aliases: [] };
+  const nextBarcodes = window.ddGetProductBarcodes(codeUp).filter(b => b !== targetBc);
+  const nextAliases = window.ddGetProductAliases(codeUp);
+  map[codeUp] = { barcodes: nextBarcodes, aliases: nextAliases };
+  ddWriteLocalJson(DD_LEARN_STORAGE_KEY, map);
+
+  const prodObj = products.find(p => String(p.code || '').trim().toUpperCase() === codeUp);
+  if (prodObj) {
+    prodObj.barcodes = nextBarcodes;
+    if (String(prodObj.barcode || '').trim() === targetBc) prodObj.barcode = '';
+  }
+
+  buildProductIndex();
+  saveProductsToLocalCache(products).catch(() => {});
+
+  const nowIso = new Date().toISOString();
+  try {
+    await setDoc(doc(db, 'productAliases', ddSafeAliasDocId(codeUp)), {
+      code: codeUp,
+      barcodes: nextBarcodes,
+      aliases: nextAliases,
+      updatedBy: currentUser.code || '',
+      updatedAt: nowIso
+    }, { merge: true });
+    const newVer = Date.now();
+    localStorage.setItem('productAliasesVersion', newVer);
+    localStorage.setItem('dms_last_sync_prod_aliases', nowIso);
+    setDoc(doc(db, 'systemMeta', 'version'), { productAliasesVersion: newVer }, { merge: true }).catch(() => {});
+  } catch (_) {}
+
+  if (currentTab === 'productsAdmin' && typeof filterTabProducts === 'function') filterTabProducts();
+  showToast('Đã gỡ mã vạch [' + targetBc + '] khỏi [' + codeUp + '].', 'success', 2200);
+};
 
 window.renderWarehouseToolsBar = function() {
   ddEnsureHiddenFileInputs();
@@ -27464,7 +27519,6 @@ async function ddHandleBarcodeResult(rawCode) {
   const code = String(rawCode || '').trim();
   if (!code) return;
 
-  // Chống bắn lặp cùng 1 mã vạch trong chế độ kiểm toa liên tục (1.8 giây)
   if (_ddScanMode === 'pick') {
     const now = Date.now();
     if (_ddLastPickScan.code === code && (now - _ddLastPickScan.time) < 1800) return;
@@ -27473,10 +27527,23 @@ async function ddHandleBarcodeResult(rawCode) {
 
   _ddHandlingScanLock = true;
   triggerHaptic(25);
+  const canManage = ddCanManageProductCodes();
 
-  // 1. Chế độ gắn mã trực tiếp cho 1 vật tư
+  // 1. Chế độ gắn mã trực tiếp cho 1 vật tư (CHỈ Admin / Manager)
   if (_ddScanMode === 'bind' && _ddScanBindCode) {
     await window.ddStopAllScanners();
+    if (!canManage) {
+      await window.ddCloseWarehouseModal();
+      alert('⛔ Chỉ Admin hoặc Manager mới có quyền gắn mã vạch!');
+      _ddHandlingScanLock = false;
+      return;
+    }
+    if (code.toUpperCase() === _ddScanBindCode) {
+      alert('⚠️ Mã vừa quét trùng với mã sản phẩm hiện tại.');
+      _ddHandlingScanLock = false;
+      ddStartBarcodeScanner('bind', _ddScanBindCode);
+      return;
+    }
     await ddSaveLearnedMeta(_ddScanBindCode, { barcode: code });
     playSystemSound('success');
     await window.ddCloseWarehouseModal();
@@ -27485,26 +27552,10 @@ async function ddHandleBarcodeResult(rawCode) {
     return;
   }
 
-  // 2. Tra tức thì trong danh mục máy
-  let matchedProd = ddFindProductByExactCodeOrBarcode(code);
-  if (!matchedProd && typeof parseProductSearchQuery === 'function' && typeof getProductSearchScore === 'function') {
-    const parsedQ = parseProductSearchQuery(code);
-    if (parsedQ) {
-      let bestEntry = null;
-      let bestScore = Infinity;
-      for (const entry of productIndexMap.values()) {
-        if (!isProductAllowedByCompanyDvt(entry.product)) continue;
-        const sc = getProductSearchScore(entry, parsedQ);
-        if (sc >= 1 && sc <= 2 && sc < bestScore) {
-          bestScore = sc;
-          bestEntry = entry;
-        }
-      }
-      if (bestEntry) matchedProd = bestEntry.product;
-    }
-  }
+  // 2. Tra KHỚP CHÍNH XÁC 100% (tuyệt đối không đoán mờ sang mã sản phẩm khác)
+  const matchedProd = ddFindProductByExactCodeOrBarcode(code);
 
-  // 3. Chế độ QUÉT KIỂM TOA LIÊN TỤC (không tắt camera sau mỗi món!)
+  // 3. Chế độ QUÉT KIỂM TOA LIÊN TỤC
   if (_ddScanMode === 'pick') {
     const hud = document.getElementById('ddPickScanHud');
     const progEl = document.getElementById('ddPickCamProg');
@@ -27522,13 +27573,20 @@ async function ddHandleBarcodeResult(rawCode) {
       const safeBc = window.escJsStr(code);
       if (hud) {
         hud.className = 'wh-cam-hud warn';
-        hud.innerHTML = `
-          <div>Mã <b>${window.escHtml(code)}</b> chưa có trong kho.</div>
-          <div style="display:flex; gap:6px; margin-top:6px;">
-            <button type="button" class="btn btn-blue btn-sm" onclick="ddBindBarcodeDuringPick('${safeBc}')">Gắn mã ngay</button>
-            <button type="button" class="sales-ghost-btn" style="padding:4px 10px; font-size:11.5px;" onclick="ddResumePickCameraHud()">Bỏ qua, quét tiếp</button>
-          </div>
-        `;
+        hud.innerHTML = canManage
+          ? `
+            <div>Mã <b>${window.escHtml(code)}</b> chưa được gắn sản phẩm.</div>
+            <div style="display:flex; gap:6px; margin-top:6px;">
+              <button type="button" class="btn btn-blue btn-sm" onclick="ddBindBarcodeDuringPick('${safeBc}')">Gắn mã ngay</button>
+              <button type="button" class="sales-ghost-btn" style="padding:4px 10px; font-size:11.5px;" onclick="ddResumePickCameraHud()">Bỏ qua, quét tiếp</button>
+            </div>
+          `
+          : `
+            <div>Mã <b>${window.escHtml(code)}</b> chưa có trong danh mục mã vạch (liên hệ Quản lý để gắn mã).</div>
+            <div style="margin-top:6px;">
+              <button type="button" class="sales-ghost-btn" style="padding:4px 10px; font-size:11.5px;" onclick="ddResumePickCameraHud()">Quét tiếp</button>
+            </div>
+          `;
       }
       _ddHandlingScanLock = false;
       return;
@@ -27544,7 +27602,7 @@ async function ddHandleBarcodeResult(rawCode) {
     return;
   }
 
-  // 4. Chế độ tìm sản phẩm: khớp -> đóng camera & mở thẳng sản phẩm
+  // 4. Chế độ tìm sản phẩm
   await window.ddStopAllScanners();
   _ddHandlingScanLock = false;
   if (matchedProd) {
@@ -27558,15 +27616,19 @@ async function ddHandleBarcodeResult(rawCode) {
 
   playSystemSound('error');
   const safeBc = window.escJsStr(code);
-  ddOpenWarehouseModal('<i class="fa-solid fa-barcode" style="color:#D97706;"></i> Mã Chưa Được Gắn', `
+  ddOpenWarehouseModal('<i class="fa-solid fa-barcode" style="color:#D97706;"></i> Mã Chưa Có Trong Kho', `
     <div style="background:var(--bg-dark); border:1px dashed var(--card-border); border-radius:12px; padding:12px; margin-bottom:12px; font-size:13px; line-height:1.5;">
       Mã quét: <b style="color:var(--primary); font-size:15px;">${window.escHtml(code)}</b><br>
-      <span style="color:var(--text-muted);">Gắn vào sản phẩm 1 lần để cả kho tự nhận diện ở mọi lần quét sau.</span>
+      <span style="color:var(--text-muted);">${canManage ? 'Mã vạch này chưa được gắn. Bấm "Gắn sản phẩm" để lưu dùng chung toàn kho.' : 'Mã vạch này chưa được Quản lý gắn vào sản phẩm. Hãy thử "Chụp AI tìm SP" hoặc tìm theo tên.'}</span>
     </div>
     <div class="wh-scan-actions">
-      <button type="button" class="btn btn-blue" style="justify-content:center; padding:11px; font-weight:800;" onclick="ddOpenBindUnknownBarcode('${safeBc}')">
-        <i class="fa-solid fa-link"></i> Gắn sản phẩm
-      </button>
+      ${canManage ? `
+        <button type="button" class="btn btn-blue" style="justify-content:center; padding:11px; font-weight:800;" onclick="ddOpenBindUnknownBarcode('${safeBc}')">
+          <i class="fa-solid fa-link"></i> Gắn sản phẩm
+        </button>
+      ` : `
+        <button type="button" class="btn btn-blue" style="justify-content:center; padding:11px; font-weight:800;" onclick="ddCloseWarehouseModal()">Đóng tìm tay</button>
+      `}
       <button type="button" class="wh-tool-btn" style="flex-direction:row; padding:11px;" onclick="ddStartBarcodeScanner('search')">Quét lại</button>
     </div>
   `);
@@ -27763,6 +27825,7 @@ async function ddProcessProductAiBase64(dataUrl) {
     const safeSummaryJs = window.escJsStr(summaryText);
     const safeBcJs = window.escJsStr(ai.barcodeText || '');
 
+    const canManage = ddCanManageProductCodes();
     const cardsHtml = top5.length > 0 ? top5.map(({ p, score }, idx) => {
       const thumb = typeof window.getProductImage === 'function' ? window.getProductImage(p.code) : '';
       const safeCodeJs = window.escJsStr(p.code || '');
@@ -27784,9 +27847,11 @@ async function ddProcessProductAiBase64(dataUrl) {
           </div>
           <div style="display:flex; flex-direction:column; gap:5px; flex-shrink:0;">
             <button type="button" class="btn btn-blue btn-sm" style="justify-content:center;" onclick="ddPickAiProduct('${safeCodeJs}')">Chọn</button>
-            <button type="button" class="sales-ghost-btn" style="padding:4px 8px; font-size:11px; justify-content:center;" onclick="ddLearnAiProduct('${safeCodeJs}', '${safeSummaryJs}', '${safeBcJs}')" title="Ghi nhớ tên/mã này cho toàn kho">
-              Lưu mã
-            </button>
+            ${canManage ? `
+              <button type="button" class="sales-ghost-btn" style="padding:4px 8px; font-size:11px; justify-content:center;" onclick="ddLearnAiProduct('${safeCodeJs}', '${safeSummaryJs}', '${safeBcJs}')" title="Ghi nhớ tên/mã này cho toàn kho">
+                Lưu mã
+              </button>
+            ` : ''}
           </div>
         </div>
       `;
@@ -27802,9 +27867,15 @@ async function ddProcessProductAiBase64(dataUrl) {
         <button type="button" class="btn btn-blue" style="justify-content:center; padding:10px;" onclick="ddStartBarcodeScanner('search')">
           <i class="fa-solid fa-camera"></i> Quét tiếp
         </button>
-        <button type="button" class="wh-tool-btn" style="flex-direction:row; padding:10px;" onclick="ddOpenProductPickerOverlay('Chọn & lưu mã sản phẩm', '', (p)=>ddLearnAiProduct(p.code, '${safeSummaryJs}', '${safeBcJs}'))">
-          <i class="fa-solid fa-magnifying-glass" style="color:#2563EB;"></i><span class="wh-tool-label">Tự chọn mã</span>
-        </button>
+        ${canManage ? `
+          <button type="button" class="wh-tool-btn" style="flex-direction:row; padding:10px;" onclick="ddOpenProductPickerOverlay('Chọn & lưu mã sản phẩm', '', (p)=>ddLearnAiProduct(p.code, '${safeSummaryJs}', '${safeBcJs}'))">
+            <i class="fa-solid fa-magnifying-glass" style="color:#2563EB;"></i><span class="wh-tool-label">Tự chọn mã</span>
+          </button>
+        ` : `
+          <button type="button" class="wh-tool-btn" style="flex-direction:row; padding:10px;" onclick="ddCloseWarehouseModal()">
+            <i class="fa-solid fa-xmark" style="color:var(--rose);"></i><span class="wh-tool-label">Đóng</span>
+          </button>
+        `}
       </div>
     `);
   } catch (err) {
