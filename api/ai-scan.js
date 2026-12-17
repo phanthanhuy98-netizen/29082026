@@ -337,7 +337,7 @@ module.exports = async function handler(req, res) {
         return res.status(413).json({ ok: false, error: 'Ảnh gửi lên quá nặng, vui lòng thử lại.' });
       }
       base64Data = rawImage;
-      const match = rawImage.match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,(.+)$/i);
+      const match = rawImage.match(/^data:(image\/(?:jpeg|jpg|png|webp|heic|heif));base64,(.+)$/i);
       if (match) {
         mimeType = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
         base64Data = match[2];
