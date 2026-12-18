@@ -20671,35 +20671,52 @@ window.buildFleetVehicleFormUrl = function(v, cfg = null) {
   }
 };
 
-// Tạo nội dung tin nhắn Zalo chuẩn, sạch ký tự (dán chuẩn Zalo & Excel)
+// Lọc bỏ tên phụ trách nếu đang ghi trùng tên Đơn vị (VD: "Đại Đông", "Đông Doanh")
+function ddCleanDriverLabelForZalo(v) {
+  const raw = String(v?.driverName || '').trim();
+  if (!raw) return '';
+  const norm = removeAccents(raw).toLowerCase();
+  const unitNames = (typeof window.getFleetUnitsList === 'function' ? window.getFleetUnitsList(true) : ['Đại Đông', 'Đông Doanh'])
+    .map(u => removeAccents(String(u || '').trim()).toLowerCase());
+  const ownUnit = removeAccents(String(v?.unitName || '').trim()).toLowerCase();
+  if (ownUnit && norm === ownUnit) return '';
+  if (unitNames.includes(norm) || norm === 'cong ty' || norm === 'cty') return '';
+  return raw;
+}
+
+// Tạo nội dung tin nhắn Zalo cá nhân gọn gàng (đưa link lên trên dễ bấm)
 window.buildFleetZaloSingleMessage = function(v, cfg = null) {
   const c = cfg || window.getFleetZaloOdoConfig();
   const ev = window.evaluateVehicleAlerts(v);
   const isF = ev.meta.key === 'forklift';
   const unitLbl = ev.unit;
-  const meterTitle = isF ? 'GIỜ MÁY' : 'SỐ KM (ODO)';
   const curM = Number(v.currentMeter || 0);
-  const drvName = v.driverName || 'Anh/Chị';
-  const lastDateTxt = ev.lastMeterUpdatedDate ? ` (ngày ${formatDateDDMMYYYY(ev.lastMeterUpdatedDate)})` : '';
-  const cycleTxt = ev.meterReminderDays > 0 ? `chu kỳ ${ev.meterReminderDays} ngày` : 'định kỳ';
-  const nextMaintTxt = ev.nextMeter > 0
-    ? `\n• Mốc bảo dưỡng lớn tiếp theo: ${ev.nextMeter.toLocaleString('en-US')} ${unitLbl}${ev.remainMeter !== null ? (ev.remainMeter <= 0 ? ` (ĐÃ QUÁ HẠN ${Math.abs(ev.remainMeter).toLocaleString('en-US')} ${unitLbl})` : ` (còn ${ev.remainMeter.toLocaleString('en-US')} ${unitLbl})`) : ''}`
-    : '';
+  const drvName = ddCleanDriverLabelForZalo(v) || 'anh/chị';
+  const lastDateTxt = ev.lastMeterUpdatedDate ? ` (${formatDateDDMMYYYY(ev.lastMeterUpdatedDate)})` : '';
   const formLink = window.buildFleetVehicleFormUrl(v, c);
 
   const lines = [
-    `[NHẮC CẬP NHẬT ${meterTitle} ĐỊNH KỲ — XE ${v.plateNumber}]`,
-    `Chào ${drvName}, hôm nay đến kỳ chốt ${isF ? 'giờ máy' : 'số KM'} xe ${v.name || v.plateNumber} (${cycleTxt}).`,
-    `• Chỉ số kỳ trước: ${curM > 0 ? curM.toLocaleString('en-US') + ' ' + unitLbl + lastDateTxt : 'Chưa có số gốc'}${nextMaintTxt}`
+    `NHẮC CẬP NHẬT ${isF ? 'GIỜ MÁY' : 'SỐ KM'} — XE ${v.plateNumber}`,
+    `Chào ${drvName}, hôm nay đến kỳ chốt ${isF ? 'giờ máy' : 'số KM'} xe ${v.name || v.plateNumber}.`
   ];
-  if (c.reminderNote) {
-    lines.push(`• Lưu ý: ${c.reminderNote}`);
-  }
-  if (formLink) {
-    lines.push(`-> Bấm link sau để điền ${isF ? 'giờ máy' : 'số KM'} & ghi chú tình trạng xe:\n${formLink}`);
+
+  if (curM > 0) {
+    lines.push(`• Kỳ trước: ${curM.toLocaleString('en-US')} ${unitLbl}${lastDateTxt}`);
+    if (ev.nextMeter > 0 && ev.remainMeter !== null) {
+      lines.push(ev.remainMeter <= 0
+        ? `• Bảo dưỡng lớn: Đã quá hạn ${Math.abs(ev.remainMeter).toLocaleString('en-US')} ${unitLbl} (mốc ${ev.nextMeter.toLocaleString('en-US')})`
+        : `• Mốc bảo dưỡng tiếp: ${ev.nextMeter.toLocaleString('en-US')} ${unitLbl} (còn ${ev.remainMeter.toLocaleString('en-US')} ${unitLbl})`);
+    }
   } else {
-    lines.push(`-> Vui lòng nhắn lại: "${v.plateNumber} - [Số ${isF ? 'giờ' : 'KM'} hiện tại] - [Ghi chú nếu xe có lỗi]" và gửi kèm 1 ảnh đồng hồ.`);
+    lines.push(`• Đợt chốt chỉ số đồng hồ lần đầu để theo dõi bảo dưỡng.`);
   }
+
+  if (formLink) {
+    lines.push(`\nBấm link để điền ${isF ? 'giờ máy' : 'số KM'} & ghi chú tình trạng xe:\n${formLink}`);
+  } else {
+    lines.push(`\nVui lòng nhắn lại: "${v.plateNumber} - [Số ${isF ? 'giờ' : 'KM'} hiện tại] - [Ghi chú nếu có lỗi]" kèm ảnh đồng hồ.`);
+  }
+  if (c.reminderNote) lines.push(`\nLưu ý: ${c.reminderNote}`);
   return lines.join('\n');
 };
 
@@ -20714,10 +20731,10 @@ window.sendFleetZaloRemindSingle = async function(vehId, openZaloApp = true) {
     await navigator.clipboard.writeText(msg);
     if (typeof playSystemSound === 'function') playSystemSound('success');
     if (openZaloApp && phone) {
-      showToast(`Đã copy tin nhắc xe ${v.plateNumber} — đang mở Zalo ${drv.fullName} (chỉ cần bấm Dán & Gửi)!`, 'success', 3500);
+      showToast(`Đã copy tin nhắc xe ${v.plateNumber} — đang mở Zalo ${drv.fullName} (chỉ cần Dán & Gửi)!`, 'success', 3500);
       window.open(`https://zalo.me/${phone}`, '_blank');
     } else if (openZaloApp && !phone) {
-      showToast(`Đã copy tin nhắc xe ${v.plateNumber} (tài xế chưa có SĐT trên app — hãy mở Zalo và dán)!`, 'warning', 3500);
+      showToast(`Đã copy tin nhắc xe ${v.plateNumber} (tài xế chưa có SĐT — hãy mở Zalo và dán)!`, 'warning', 3500);
     } else {
       showToast(`Đã copy tin nhắn nhắc KM xe ${v.plateNumber}!`, 'success', 2400);
     }
@@ -20737,27 +20754,53 @@ window.copyFleetZaloGroupRemind = async function() {
   if (list.length === 0) return alert('Không có xe nào trong danh sách lọc hiện tại để tạo tin nhắc nhóm.');
 
   const { todayStr } = window.getVnTodayAndMonth();
+  const hasMeterList = list.filter(({ v }) => Number(v.currentMeter || 0) > 0);
+  const initList = list.filter(({ v }) => Number(v.currentMeter || 0) <= 0);
+
   const lines = [
-    `=== NHẮC CẬP NHẬT SỐ KM / GIỜ MÁY ĐỊNH KỲ (${formatDateDDMMYYYY(todayStr)}) ===`,
-    `Đề nghị anh em tài xế & thủ kho phụ trách ${list.length} xe sau chốt chỉ số đồng hồ trong hôm nay:`
+    `THÔNG BÁO CẬP NHẬT SỐ KM / GIỜ MÁY (${formatDateDDMMYYYY(todayStr)})`,
+    `Đề nghị anh em tài xế & thủ kho chốt chỉ số đồng hồ cho ${list.length} xe dưới đây trong hôm nay.`
   ];
-  list.forEach(({ v, ev }, i) => {
-    const curM = Number(v.currentMeter || 0);
-    const drv = v.driverName ? ` (${v.driverName})` : '';
-    const dueTag = ev.alerts.find(a => a.kind === 'meter')
-      ? ` — ${ev.alerts.find(a => a.kind === 'meter').text}`
-      : (ev.isMissingInitialMeter ? ' — Chưa nhập lần đầu' : '');
-    lines.push(`${i + 1}. ${v.plateNumber}${drv}: kỳ trước ${curM.toLocaleString('en-US')} ${ev.unit}${dueTag}`);
-  });
-  if (cfg.reminderNote) lines.push(`\nLưu ý: ${cfg.reminderNote}`);
-  if (cfg.formUrl) lines.push(`\n-> Bấm link điền số KM & ghi chú tình trạng xe:\n${cfg.formUrl}`);
-  else lines.push(`\n-> Trả lời theo mẫu: Biển số - Số KM hiện tại - Ghi chú tình trạng xe (kèm ảnh đồng hồ).`);
+
+  // Đưa Link Form & Lời nhắc lên ngay phần đầu để mở Zalo thấy lập tức
+  if (cfg.formUrl) {
+    lines.push(`\nBấm link điền số KM & ghi chú tình trạng xe:\n${cfg.formUrl}`);
+  } else {
+    lines.push(`\nNhắn lại theo mẫu: Biển số - Số KM hiện tại - Ghi chú tình trạng xe (kèm ảnh đồng hồ).`);
+  }
+  if (cfg.reminderNote) {
+    lines.push(`Lưu ý: ${cfg.reminderNote}`);
+  }
+
+  // Nhóm 1: Các xe đã có KM kỳ trước -> liệt kê gọn 1 dòng/xe để đối chiếu
+  if (hasMeterList.length > 0) {
+    lines.push(`\n• Đến kỳ cập nhật (${hasMeterList.length} xe):`);
+    hasMeterList.forEach(({ v, ev, meterAlert }, i) => {
+      const drv = ddCleanDriverLabelForZalo(v);
+      const drvTxt = drv ? ` (${drv})` : '';
+      const overdue = meterAlert && meterAlert.level === 'danger' ? ' - quá hạn' : '';
+      lines.push(`${i + 1}. ${v.plateNumber}${drvTxt}: cũ ${Number(v.currentMeter).toLocaleString('en-US')} ${ev.unit}${overdue}`);
+    });
+  }
+
+  // Nhóm 2: Các xe chốt lần đầu (0 km) -> gom 3 biển số/hàng siêu gọn, không lặp chữ
+  if (initList.length > 0) {
+    lines.push(`\n• Chốt chỉ số lần đầu (${initList.length} xe):`);
+    const tags = initList.map(({ v }) => {
+      const drv = ddCleanDriverLabelForZalo(v);
+      return drv ? `${v.plateNumber} (${drv})` : v.plateNumber;
+    });
+    const perRow = tags.some(t => t.includes('(')) ? 2 : 3;
+    for (let i = 0; i < tags.length; i += perRow) {
+      lines.push(tags.slice(i, i + perRow).join(', '));
+    }
+  }
 
   const text = lines.join('\n');
   try {
     await navigator.clipboard.writeText(text);
     if (typeof playSystemSound === 'function') playSystemSound('success');
-    showToast(`Đã copy bản tin nhắc nhóm Zalo (${list.length} xe)!`, 'success', 3000);
+    showToast(`Đã copy bản tin nhắc nhóm Zalo gọn đẹp (${list.length} xe)!`, 'success', 3000);
   } catch (_) {
     ddOpenMiniFormModal({
       title: `Bản tin nhắc nhóm Zalo (${list.length} xe)`,
