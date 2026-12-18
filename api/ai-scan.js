@@ -217,6 +217,8 @@ function isAllowedOrigin(req) {
   }
 }
 
+let _cachedWorkingModel = '';
+
 async function callGemini(model, apiKey, systemPrompt, userPrompt, mimeType, base64Data, responseSchema, maxOutputTokens) {
   const cleanModel = String(model || 'gemini-2.5-flash-lite').trim();
   const host = ['generativelanguage', 'googleapis', 'com'].join('.');
@@ -238,37 +240,44 @@ async function callGemini(model, apiKey, systemPrompt, userPrompt, mimeType, bas
     responseSchema
   };
 
-  // Ép mức suy luận tối thiểu + giải mã ảnh mức medium (giảm 50% token ảnh, giữ nguyên độ nét chữ)
   if (/^gemini-3/i.test(cleanModel)) {
     generationConfig.thinkingConfig = { thinkingLevel: 'minimal' };
-    if (base64Data) {
-      generationConfig.mediaResolution = 'MEDIA_RESOLUTION_MEDIUM';
-    }
+    if (base64Data) generationConfig.mediaResolution = 'MEDIA_RESOLUTION_MEDIUM';
   } else if (/^gemini-2\.5/i.test(cleanModel)) {
     generationConfig.temperature = 0;
     generationConfig.thinkingConfig = { thinkingBudget: 0 };
   } else {
     generationConfig.temperature = 0;
   }
-  const geminiRes = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-goog-api-key': apiKey
-    },
-    body: JSON.stringify({
-      systemInstruction: {
-        parts: [{ text: systemPrompt }]
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 11000);
+  let geminiRes;
+  try {
+    geminiRes = await fetch(endpoint, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey
       },
-      contents: [
-        {
-          role: 'user',
-          parts: userParts
-        }
-      ],
-      generationConfig
-    })
-  });
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: systemPrompt }] },
+        contents: [{ role: 'user', parts: userParts }],
+        generationConfig
+      })
+    });
+  } catch (fetchErr) {
+    clearTimeout(timer);
+    if (fetchErr && fetchErr.name === 'AbortError') {
+      const err = new Error('Hết thời gian phản hồi từ máy chủ AI.');
+      err.status = 504;
+      throw err;
+    }
+    throw fetchErr;
+  } finally {
+    clearTimeout(timer);
+  }
 
   const geminiJson = await geminiRes.json().catch(() => null);
   if (!geminiRes.ok) {
@@ -393,6 +402,7 @@ module.exports = async function handler(req, res) {
 
    const envModel = String(process.env.GEMINI_MODEL || '').trim();
     const modelsToTry = Array.from(new Set([
+      ...(_cachedWorkingModel ? [_cachedWorkingModel] : []),
       ...(envModel ? [envModel] : []),
       'gemini-3.5-flash-lite',
       'gemini-3.1-flash-lite',
@@ -401,16 +411,20 @@ module.exports = async function handler(req, res) {
     ]));
 
     let parsed = null;
+    let modelUsed = '';
     let lastErr = null;
 
     for (let i = 0; i < modelsToTry.length; i++) {
       try {
         parsed = await callGemini(modelsToTry[i], apiKey, systemPrompt, userPrompt, mimeType, base64Data, schema, maxTokens);
+        modelUsed = modelsToTry[i];
+        _cachedWorkingModel = modelUsed;
         break;
       } catch (err) {
         lastErr = err;
+        if (_cachedWorkingModel === modelsToTry[i]) _cachedWorkingModel = '';
         const st = err && err.status ? err.status : 0;
-        if (st !== 404 && st !== 429 && st !== 503 && st !== 500) {
+        if (st !== 404 && st !== 429 && st !== 503 && st !== 500 && st !== 504) {
           break;
         }
       }
@@ -430,7 +444,7 @@ module.exports = async function handler(req, res) {
       ? normalizeProductData(parsed)
       : normalizeInvoiceData(parsed, mode === 'text');
 
-    return res.status(200).json({ ok: true, mode, data: normalized });
+    return res.status(200).json({ ok: true, mode, modelUsed, data: normalized });
   } catch (err) {
     const rawErr = String(err && err.message ? err.message : '');
     const friendlyErr = /parse URL|Invalid URL|fetch failed|NetworkError|ECONNRESET|ETIMEDOUT/i.test(rawErr)
