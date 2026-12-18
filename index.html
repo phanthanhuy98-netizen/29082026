@@ -26741,6 +26741,7 @@ window.executeBulkProductImagesUpload = async function() {
 const DD_PICK_STORAGE_KEY = 'dd_picking_session_v2';
 const DD_PICK_IMGS_KEY = 'dd_picking_imgs_v1';
 const DD_LEARN_STORAGE_KEY = 'dd_prod_learned_meta_v1';
+const DD_STOCK_COUNT_KEY = 'dd_stock_count_v1';
 const DD_PICK_IMG_TTL_MS = 24 * 60 * 60 * 1000;
 const DD_SEARCH_STOPWORDS = new Set([
   'thung', 'kien', 'chai', 'goi', 'hop', 'loc', 'cay', 'lon', 'can', 'bich',
@@ -26750,10 +26751,13 @@ const DD_SEARCH_STOPWORDS = new Set([
 let _ddHtml5QrInstance = null;
 let _ddNativeStream = null;
 let _ddNativeRaf = null;
-let _ddScanMode = 'search';       // 'search' | 'bind' | 'pick'
+let _ddScanMode = 'search';       // 'search' | 'bind' | 'pick' | 'count'
 let _ddScanBindCode = '';
 let _ddProductPickerCallback = null;
 let _ddPickingFilterMode = 'all'; // 'all' | 'remain' | 'warn' | 'short'
+let _ddPickingGroupByBrand = false;
+let _ddCloudSyncTimer = null;
+let _ddStockCountBrandFilter = 'all';
 let _ddHandlingScanLock = false;
 let _ddPickScanPaused = false;
 let _ddLastPickScan = { code: '', time: 0 };
@@ -26905,9 +26909,9 @@ window.syncProductAliasesOptimized = async function(serverMeta = {}, forceCloud 
 
 // CHỈ Admin / Manager mới được lưu mã vạch & mã ERP tự học
 async function ddSaveLearnedMeta(prodCode, { barcode = '', alias = '' }) {
-  if (!ddCanManageProductCodes()) return;
+  if (!ddCanManageProductCodes()) return false;
   const codeUp = String(prodCode || '').trim().toUpperCase();
-  if (!codeUp) return;
+  if (!codeUp) return false;
 
   const map = ddReadLocalJson(DD_LEARN_STORAGE_KEY, {});
   if (!map[codeUp]) map[codeUp] = { barcodes: [], aliases: [] };
@@ -26930,7 +26934,7 @@ async function ddSaveLearnedMeta(prodCode, { barcode = '', alias = '' }) {
     changed = true;
   }
 
-  if (!changed) return;
+  if (!changed) return true;
   ddWriteLocalJson(DD_LEARN_STORAGE_KEY, map);
 
   const prodObj = products.find(p => String(p.code || '').trim().toUpperCase() === codeUp);
@@ -26964,6 +26968,7 @@ async function ddSaveLearnedMeta(prodCode, { barcode = '', alias = '' }) {
   if (currentTab === 'productsAdmin' && typeof filterTabProducts === 'function') {
     filterTabProducts();
   }
+  return true;
 }
 
 // Gỡ 1 mã vạch bị gắn nhầm (chỉ Admin / Manager)
@@ -27020,19 +27025,29 @@ window.renderWarehouseToolsBar = function() {
   const bar = document.getElementById('tabProdWarehouseToolsBar');
   if (!bar) return;
 
+  bar.style.gridTemplateColumns = 'repeat(3, minmax(0, 1fr))';
+
   const savedPick = ddReadLocalJson(DD_PICK_STORAGE_KEY, null);
   const totalPick = Array.isArray(savedPick?.items) ? savedPick.items.length : 0;
   const donePick = totalPick > 0 ? savedPick.items.filter(x => x.status === 'done').length : 0;
   const pickBadge = totalPick > 0 ? `<span class="wh-tool-badge">${donePick}/${totalPick}</span>` : '';
 
+  const savedCount = ddReadLocalJson(DD_STOCK_COUNT_KEY, null);
+  const countSkus = Array.isArray(savedCount?.items) ? savedCount.items.length : 0;
+  const countBadge = countSkus > 0 ? `<span class="wh-tool-badge" style="background:rgba(217,119,6,0.14); color:#B45309;">${countSkus}</span>` : '';
+
   bar.innerHTML = `
     <button type="button" class="wh-tool-btn" onclick="ddStartBarcodeScanner('search')">
       <i class="fa-solid fa-camera-retro" style="color:#2563EB;"></i>
-      <span class="wh-tool-row"><span class="wh-tool-label">Quét mã / Tìm SP</span></span>
+      <span class="wh-tool-row"><span class="wh-tool-label">Quét mã / SP</span></span>
     </button>
     <button type="button" class="wh-tool-btn" onclick="ddOpenInvoiceInputModal()">
       <i class="fa-solid fa-clipboard-list" style="color:#059669;"></i>
       <span class="wh-tool-row"><span class="wh-tool-label">Soạn toa</span>${pickBadge}</span>
+    </button>
+    <button type="button" class="wh-tool-btn" onclick="ddOpenStockCountModal()">
+      <i class="fa-solid fa-boxes-packing" style="color:#D97706;"></i>
+      <span class="wh-tool-row"><span class="wh-tool-label">Kiểm kho</span>${countBadge}</span>
     </button>
   `;
 };
@@ -27066,6 +27081,12 @@ if (!window._ddWhVisBound) {
 }
 
 window.ddCloseWarehouseModal = async function() {
+  if (_ddCloudSyncTimer) {
+    clearTimeout(_ddCloudSyncTimer);
+    _ddCloudSyncTimer = null;
+    const s = ddReadLocalJson(DD_PICK_STORAGE_KEY, null);
+    if (s && s.cloudTicketId) ddSyncPickingProgressToCloud(s);
+  }
   await window.ddStopAllScanners();
   _ddPickScanPaused = false;
   document.getElementById('ddWhMiniFormWrap')?.remove();
@@ -27138,7 +27159,6 @@ function ddFindProductByExactCodeOrBarcode(rawCode) {
 
   for (const entry of productIndexMap.values()) {
     const p = entry.product;
-    if (!isProductAllowedByCompanyDvt(p)) continue;
     if (String(p.code || '').trim().toLowerCase() === cleanLower) return p;
     const bcs = window.ddGetProductBarcodes(p.code);
     if (bcs.some(b => String(b).trim().toLowerCase() === cleanLower)) return p;
@@ -27190,7 +27210,6 @@ window.ddRenderProductPickerList = function(rawQuery) {
 
   for (const entry of productIndexMap.values()) {
     const p = entry.product;
-    if (!isProductAllowedByCompanyDvt(p)) continue;
     if (parsed) {
       const sc = getProductSearchScore(entry, parsed);
       if (sc === -1) continue;
@@ -27311,7 +27330,8 @@ window.ddStartBarcodeScanner = async function(mode = 'search', bindProdCode = ''
   const titleMap = {
     search: '<i class="fa-solid fa-camera-retro" style="color:#2563EB;"></i> Quét Mã / Tìm Sản Phẩm',
     bind: `<i class="fa-solid fa-link" style="color:#0284C7;"></i> Gắn Mã Cho [${window.escHtml(_ddScanBindCode)}]`,
-    pick: `<i class="fa-solid fa-check-double" style="color:#059669;"></i> Quét Kiểm Toa${pickProgText}`
+    pick: `<i class="fa-solid fa-check-double" style="color:#059669;"></i> Quét Kiểm Toa${pickProgText}`,
+    count: '<i class="fa-solid fa-boxes-packing" style="color:#D97706;"></i> Quét Mã Kiểm Kho'
   };
 
   const actionButtonsHtml = _ddScanMode === 'search'
@@ -27541,7 +27561,12 @@ async function ddHandleBarcodeResult(rawCode) {
       ddStartBarcodeScanner('bind', _ddScanBindCode);
       return;
     }
-    await ddSaveLearnedMeta(_ddScanBindCode, { barcode: code });
+    const savedOk = await ddSaveLearnedMeta(_ddScanBindCode, { barcode: code });
+    if (!savedOk) {
+      _ddHandlingScanLock = false;
+      ddStartBarcodeScanner('bind', _ddScanBindCode);
+      return;
+    }
     playSystemSound('success');
     await window.ddCloseWarehouseModal();
     showToast('Đã gắn mã [' + code + '] cho [' + _ddScanBindCode + '] (đồng bộ toàn kho)', 'success', 2600);
@@ -27549,10 +27574,42 @@ async function ddHandleBarcodeResult(rawCode) {
     return;
   }
 
-  // 2. Tra KHỚP CHÍNH XÁC 100% (tuyệt đối không đoán mờ sang mã sản phẩm khác)
+  // 2. Tra KHỚP CHÍNH XÁC 100%
   const matchedProd = ddFindProductByExactCodeOrBarcode(code);
 
-  // 3. Chế độ QUÉT KIỂM TOA LIÊN TỤC
+  // 3. Chế độ QUÉT KIỂM KHO NHANH (Offline-first)
+  if (_ddScanMode === 'count') {
+    await window.ddStopAllScanners();
+    _ddHandlingScanLock = false;
+    if (matchedProd) {
+      playSystemSound('success');
+      ddOpenStockCountEntryForm(matchedProd);
+      return;
+    }
+    playSystemSound('error');
+    const safeBc = window.escJsStr(code);
+    ddOpenWarehouseModal('<i class="fa-solid fa-boxes-packing" style="color:#D97706;"></i> Mã Chưa Gắn Khi Kiểm Kho', `
+      <div style="background:var(--bg-dark); border:1px dashed var(--card-border); border-radius:12px; padding:12px; margin-bottom:12px; font-size:13px; line-height:1.5;">
+        Mã quét: <b style="color:var(--primary); font-size:15px;">${window.escHtml(code)}</b><br>
+        <span style="color:var(--text-muted);">Chưa gắn sản phẩm cho mã vạch này.</span>
+      </div>
+      <div class="wh-scan-actions">
+        ${canManage ? `
+          <button type="button" class="btn btn-blue" style="justify-content:center; padding:10px; font-weight:800;" onclick="ddBindBarcodeAndCount('${safeBc}')">
+            <i class="fa-solid fa-link"></i> Gắn mã &amp; Kiểm
+          </button>
+        ` : `
+          <button type="button" class="btn btn-blue" style="justify-content:center; padding:10px; font-weight:800;" onclick="ddPickProductToCount()">
+            <i class="fa-solid fa-magnifying-glass"></i> Chọn SP kiểm
+          </button>
+        `}
+        <button type="button" class="wh-tool-btn" style="flex-direction:row; padding:10px;" onclick="ddStartBarcodeScanner('count')">Quét lại</button>
+      </div>
+    `);
+    return;
+  }
+
+  // 4. Chế độ QUÉT KIỂM TOA LIÊN TỤC
   if (_ddScanMode === 'pick') {
     const hud = document.getElementById('ddPickScanHud');
     const progEl = document.getElementById('ddPickCamProg');
@@ -27599,7 +27656,7 @@ async function ddHandleBarcodeResult(rawCode) {
     return;
   }
 
-  // 4. Chế độ tìm sản phẩm
+  // 5. Chế độ tìm sản phẩm
   await window.ddStopAllScanners();
   _ddHandlingScanLock = false;
   if (matchedProd) {
@@ -27659,7 +27716,8 @@ window.ddBindBarcodeDuringPick = async function(barcode) {
 
 window.ddOpenBindUnknownBarcode = function(barcode) {
   window.ddOpenProductPickerOverlay(`Gắn mã [${barcode}] cho sản phẩm`, '', async (p) => {
-    await ddSaveLearnedMeta(p.code, { barcode });
+    const savedOk = await ddSaveLearnedMeta(p.code, { barcode });
+    if (!savedOk) return;
     ddFilterProductsTabByKeyword(p.code);
     playSystemSound('success');
     await window.ddCloseWarehouseModal();
@@ -27828,7 +27886,6 @@ function ddScoreProductsByAi(ai) {
   const results = [];
   for (const entry of productIndexMap.values()) {
     const p = entry.product;
-    if (!isProductAllowedByCompanyDvt(p)) continue;
     const hay = ddNormForMatch((p.code || '') + ' ' + (p.name || '') + ' ' + (p.dvt || '') + ' ' + (entry.aliases || []).join(' '));
     const dvtNorm = ddNormStr(p.dvt || '');
     let score = 0;
@@ -27847,13 +27904,11 @@ function ddScoreProductsByAi(ai) {
 
     if (hits === 0) continue;
 
-    // Ưu tiên khớp đúng thương hiệu & dung tích/khối lượng
     if (brandNorm && brandNorm.length >= 3 && hay.includes(brandNorm)) score += 4;
     volTokens.forEach(vt => {
       if (matchDigitToken(hay, vt)) score += 3;
     });
 
-    // Phân biệt Thùng vs Lẻ để tránh ra nhầm ĐVT
     const isCartonProd = ['thung', 'kien', 'bao', 'ket'].includes(dvtNorm) || String(p.code || '').endsWith('/');
     if (packType === 'thung' && isCartonProd) score += 2;
     else if (packType === 'le' && !isCartonProd) score += 2;
@@ -27970,7 +28025,8 @@ window.ddPickAiProduct = async function(prodCode) {
 };
 
 window.ddLearnAiProduct = async function(prodCode, summaryText, barcodeText) {
-  await ddSaveLearnedMeta(prodCode, { barcode: barcodeText, alias: summaryText });
+  const savedOk = await ddSaveLearnedMeta(prodCode, { barcode: barcodeText, alias: summaryText });
+  if (!savedOk) return;
   ddFilterProductsTabByKeyword(prodCode);
   playSystemSound('success');
   await window.ddCloseWarehouseModal();
@@ -28089,7 +28145,6 @@ function ddMatchInvoiceLine(line) {
   if (cleanNorm) {
     for (const entry of productIndexMap.values()) {
       const p = entry.product;
-      if (!isProductAllowedByCompanyDvt(p)) continue;
       if (ddNormForMatch(p.name || '') === cleanNorm) return { product: p, matchLevel: 'exact' };
       const aliases = entry.aliases || [];
       if (aliases.some(a => ddNormForMatch(a) === cleanNorm)) return { product: p, matchLevel: 'exact' };
@@ -28118,7 +28173,6 @@ function ddMatchInvoiceLine(line) {
 
   for (const entry of productIndexMap.values()) {
     const p = entry.product;
-    if (!isProductAllowedByCompanyDvt(p)) continue;
     const hay = ddNormForMatch((p.code || '') + ' ' + (p.name || '') + ' ' + (entry.aliases || []).join(' '));
     const hayWords = hay.split(' ').filter(Boolean);
     const hayWordSet = new Set(hayWords);
@@ -28163,13 +28217,67 @@ function ddMatchInvoiceLine(line) {
   return { product: null, matchLevel: 'unmatched' };
 }
 
-function ddPersistPickingSession(session) {
+function ddMergeDuplicatePickingItems(items) {
+  const out = [];
+  const keyToIdx = new Map();
+
+  (items || []).forEach(raw => {
+    const it = { ...raw };
+    const key = it.matchedCode
+      ? ('M:' + String(it.matchedCode).trim().toUpperCase())
+      : (it.erpCode ? ('E:' + String(it.erpCode).trim().toUpperCase()) : '');
+
+    if (!key || it.mathWarning) {
+      out.push(it);
+      return;
+    }
+
+    const existIdx = keyToIdx.get(key);
+    if (existIdx === undefined || out[existIdx].mathWarning) {
+      keyToIdx.set(key, out.length);
+      out.push(it);
+      return;
+    }
+
+    const dst = out[existIdx];
+    const ps = Number(dst.packSize || it.packSize || 0);
+    let c = Number(dst.cartons || 0) + Number(it.cartons || 0);
+    let o = Math.round((Number(dst.oddQty || 0) + Number(it.oddQty || 0)) * 100) / 100;
+    if (ps > 1 && o >= ps) {
+      const extraC = Math.floor(o / ps);
+      c += extraC;
+      o = Math.round((o - extraC * ps) * 100) / 100;
+    }
+    dst.packSize = ps;
+    dst.cartons = c;
+    dst.oddQty = o;
+    dst.qty = ps > 1
+      ? Math.round((c * ps + o) * 100) / 100
+      : Math.round((Number(dst.qty || 0) + Number(it.qty || 0)) * 100) / 100;
+    dst.mergedCount = (Number(dst.mergedCount || 1)) + (Number(it.mergedCount || 1));
+    if (it.note && (!dst.note || !dst.note.includes(it.note))) {
+      dst.note = dst.note ? (dst.note + ' | ' + it.note) : it.note;
+    }
+  });
+
+  return out;
+}
+
+function ddPersistPickingSession(session, skipCloudSync = false) {
   session.updatedAt = Date.now();
   const lightSession = { ...session };
   delete lightSession.previewUrl;
   delete lightSession.previewUrls;
   ddWriteLocalJson(DD_PICK_STORAGE_KEY, lightSession);
   window.renderWarehouseToolsBar();
+
+  if (!skipCloudSync && lightSession.cloudTicketId) {
+    clearTimeout(_ddCloudSyncTimer);
+    _ddCloudSyncTimer = setTimeout(() => {
+      _ddCloudSyncTimer = null;
+      ddSyncPickingProgressToCloud(lightSession);
+    }, 1200);
+  }
 }
 
 function ddCreatePickingSession(rawItems, docTitle, previewUrl, appendToExisting = false) {
@@ -28198,6 +28306,7 @@ function ddCreatePickingSession(rawItems, docTitle, previewUrl, appendToExisting
       unit: packInfo.unit,
       note: String(it.note || '').trim(),
       mathWarning: String(it.mathWarning || '').trim(),
+      mergedCount: 1,
       status: 'pending',
       shortNote: ''
     };
@@ -28211,9 +28320,12 @@ function ddCreatePickingSession(rawItems, docTitle, previewUrl, appendToExisting
   if (addImgs.length > 0) ddSavePickingImgs([...oldImgs, ...addImgs]);
   else if (!appendToExisting) ddSavePickingImgs([]);
 
+  const mergedItems = ddMergeDuplicatePickingItems(
+    (old && Array.isArray(old.items)) ? [...old.items, ...newItems] : newItems
+  );
   const session = (old && Array.isArray(old.items))
-    ? { docTitle: old.docTitle || docTitle || 'Toa nhiều trang', items: [...old.items, ...newItems], updatedAt: Date.now() }
-    : { docTitle: docTitle || ('Toa ngày ' + formatDateDDMMYYYY(ddGetTodayVnYmd())), items: newItems, updatedAt: Date.now() };
+    ? { docTitle: old.docTitle || docTitle || 'Toa nhiều trang', items: mergedItems, updatedAt: Date.now() }
+    : { docTitle: docTitle || ('Toa ngày ' + formatDateDDMMYYYY(ddGetTodayVnYmd())), items: mergedItems, updatedAt: Date.now() };
 
   _ddPickingFilterMode = 'all';
   ddPersistPickingSession(session);
@@ -28904,6 +29016,12 @@ window.ddConfirmSuggestedPickItem = async function(idx) {
   showToast(ddCanManageProductCodes() ? ('Đã liên kết mã [' + p.code + '] cho toàn kho.') : ('Đã chọn mã [' + p.code + '] cho toa hiện tại.'), 'success', 2200);
 };
 
+window.ddTogglePickingGroupByBrand = function() {
+  _ddPickingGroupByBrand = !_ddPickingGroupByBrand;
+  const s = ddReadLocalJson(DD_PICK_STORAGE_KEY, null);
+  if (s) ddRenderPickingBoard(s);
+};
+
 function ddRenderPickingBoard(session) {
   if (!session || !Array.isArray(session.items)) return;
   const prevScrollEl = document.getElementById('ddWhModalScrollBody');
@@ -28912,6 +29030,12 @@ function ddRenderPickingBoard(session) {
   const prodByCode = new Map();
   products.forEach(p => prodByCode.set(String(p.code || '').trim().toUpperCase(), p));
 
+  const compNameMap = new Map();
+  (typeof companyList !== 'undefined' && Array.isArray(companyList) ? companyList : []).forEach(c => {
+    const k = String(c.maCtu || '').trim().toUpperCase();
+    if (k) compNameMap.set(k, c.tenCtu || '');
+  });
+
   const urls = ddGetSavedPickingImgs();
   const total = session.items.length;
   const doneCnt = session.items.filter(x => x.status === 'done').length;
@@ -28919,6 +29043,7 @@ function ddRenderPickingBoard(session) {
   const warnCnt = session.items.filter(x => Boolean(x.mathWarning)).length;
   const remainCnt = total - doneCnt;
   const pct = total > 0 ? Math.round((doneCnt / total) * 100) : 0;
+  const canEditQty = ddCanPushPickingTicket();
 
   if (_ddPickingFilterMode === 'warn' && warnCnt === 0) _ddPickingFilterMode = 'all';
 
@@ -28948,9 +29073,10 @@ function ddRenderPickingBoard(session) {
 
     <div class="wh-pick-toolbar">
       <button type="button" class="sales-ghost-btn" onclick="ddStartBarcodeScanner('pick')" style="color:#2563EB; border-color:rgba(37,99,235,0.3);"><i class="fa-solid fa-barcode"></i> Quét kiểm</button>
-      ${(!session.cloudTicketId && ddCanPushPickingTicket())
-        ? `<button type="button" class="btn btn-blue btn-sm" onclick="ddOpenPushCurrentSessionModal()" style="padding:5px 10px; font-weight:800;"><i class="fa-solid fa-paper-plane"></i> Đẩy xuống kho</button>`
-        : ''}
+      <button type="button" class="sales-ghost-btn" onclick="ddTogglePickingGroupByBrand()" style="${_ddPickingGroupByBrand ? 'background:rgba(37,99,235,0.12); color:#1D4ED8; border-color:rgba(37,99,235,0.4);' : ''}"><i class="fa-solid fa-layer-group"></i> ${_ddPickingGroupByBrand ? 'Đang gom Hãng' : 'Gom theo Hãng'}</button>
+      ${session.cloudTicketId
+        ? `<button type="button" class="sales-ghost-btn" onclick="ddRefreshActiveCloudTicket()" style="color:#0284C7; border-color:rgba(2,132,199,0.35);"><i class="fa-solid fa-rotate"></i> Đồng bộ</button>`
+        : (canEditQty ? `<button type="button" class="btn btn-blue btn-sm" onclick="ddOpenPushCurrentSessionModal()" style="padding:5px 10px; font-weight:800;"><i class="fa-solid fa-paper-plane"></i> Đẩy xuống kho</button>` : '')}
       ${urls.length > 0 ? `<button type="button" class="sales-ghost-btn" onclick="ddViewPickingInvoiceImgs()"><i class="fa-regular fa-image" style="color:var(--primary);"></i> Ảnh (${urls.length})</button>` : ''}
       ${!session.cloudTicketId ? `<button type="button" class="sales-ghost-btn" onclick="window._ddAppendInvoicePage=true; document.getElementById('ddWhInvoiceImgInput').click();"><i class="fa-solid fa-plus" style="color:#059669;"></i> Thêm trang</button>` : ''}
       <button type="button" class="sales-ghost-btn" onclick="ddCopyPickingSummary()"><i class="fa-regular fa-copy" style="color:#D97706;"></i> Sao chép</button>
@@ -28965,7 +29091,7 @@ function ddRenderPickingBoard(session) {
     </div>
   `;
 
-  const cardsHtml = indexed.map(({ item, idx }) => {
+  const renderCard = ({ item, idx }) => {
     const p = item.matchedCode ? (prodByCode.get(String(item.matchedCode).trim().toUpperCase()) || null) : null;
     const thumb = p && typeof window.getProductImage === 'function' ? window.getProductImage(p.code) : '';
     const isDone = item.status === 'done';
@@ -28979,6 +29105,10 @@ function ddRenderPickingBoard(session) {
       : (item.erpCode
         ? `<span style="background:var(--bg-dark); color:var(--text-muted); border:1px solid var(--card-border); padding:1px 7px; border-radius:5px; font-size:11px; font-weight:700;">${window.escHtml(item.erpCode)}</span>`
         : '');
+
+    const mergedTag = Number(item.mergedCount || 1) > 1
+      ? `<span style="background:rgba(124,58,237,0.12); color:#6D28D9; padding:1px 6px; border-radius:5px; font-size:10.5px; font-weight:800;">Gộp ${item.mergedCount} dòng</span>`
+      : '';
 
     const suggestHtml = (!item.matchedCode && item.suggestedCode) ? `
       <div style="margin-top:6px; padding:5px 8px; background:rgba(217,119,6,0.08); border:1px dashed rgba(217,119,6,0.35); border-radius:8px; display:flex; justify-content:space-between; align-items:center; gap:6px; font-size:11.5px;">
@@ -28998,7 +29128,8 @@ function ddRenderPickingBoard(session) {
             <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; margin-bottom:3px;">
               <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
                 ${codeTag}
-                ${item.matchedCode ? `<span style="font-size:10.5px; font-weight:700; color:#059669;">✓ Đã liên kết DMS</span>` : `<span style="font-size:10.5px; font-weight:600; color:var(--text-muted);">Theo bảng kê</span>`}
+                ${mergedTag}
+                ${item.matchedCode ? `<span style="font-size:10.5px; font-weight:700; color:#059669;">✓ DMS</span>` : `<span style="font-size:10.5px; font-weight:600; color:var(--text-muted);">Bảng kê</span>`}
               </div>
               <span style="font-size:11px; font-weight:700; color:var(--text-muted);">#${idx + 1}</span>
             </div>
@@ -29012,7 +29143,10 @@ function ddRenderPickingBoard(session) {
 
         <div class="wh-pick-qty-bar">
           <span class="wh-pick-qty-main">${window.escHtml(qInfo.mainText)}</span>
-          ${qInfo.metaText ? `<span class="wh-pick-qty-meta">${window.escHtml(qInfo.metaText)}</span>` : ''}
+          <div style="display:flex; align-items:center; gap:6px;">
+            ${qInfo.metaText ? `<span class="wh-pick-qty-meta">${window.escHtml(qInfo.metaText)}</span>` : ''}
+            ${canEditQty ? `<button type="button" class="sales-ghost-btn" style="padding:2px 7px; font-size:11px; color:#D97706;" onclick="ddEditPickItemQty(${idx})" title="Chỉnh sửa số lượng"><i class="fa-solid fa-pen"></i></button>` : ''}
+          </div>
         </div>
 
         ${hasWarn ? `<div class="wh-pick-math-warn"><i class="fa-solid fa-triangle-exclamation"></i> ${window.escHtml(item.mathWarning)}</div>` : ''}
@@ -29029,11 +29163,43 @@ function ddRenderPickingBoard(session) {
         </div>
       </div>
     `;
-  }).join('');
+  };
+
+  let bodyHtml = '';
+  if (indexed.length === 0) {
+    bodyHtml = `<div style="text-align:center; padding:32px; color:var(--text-muted); font-weight:700;">Không có dòng hàng nào trong mục lọc này.</div>`;
+  } else if (_ddPickingGroupByBrand) {
+    const groups = new Map();
+    indexed.forEach(entry => {
+      const codeRaw = String(entry.item.matchedCode || entry.item.erpCode || '').trim().toUpperCase();
+      const prefix = codeRaw.length >= 2 ? codeRaw.slice(0, 2) : 'KH';
+      if (!groups.has(prefix)) groups.set(prefix, []);
+      groups.get(prefix).push(entry);
+    });
+    const sortedKeys = Array.from(groups.keys()).sort((a, b) => {
+      const remA = groups.get(a).some(x => x.item.status !== 'done') ? 0 : 1;
+      const remB = groups.get(b).some(x => x.item.status !== 'done') ? 0 : 1;
+      return (remA - remB) || a.localeCompare(b, 'vi');
+    });
+    bodyHtml = sortedKeys.map(prefix => {
+      const gList = groups.get(prefix);
+      const gDone = gList.filter(x => x.item.status === 'done').length;
+      const cName = compNameMap.get(prefix) || (prefix === 'KH' ? 'Chưa phân hãng' : ('Hãng ' + prefix));
+      return `
+        <div style="margin:6px 0 6px; padding:6px 10px; border-radius:8px; background:rgba(37,99,235,0.08); border:1px solid rgba(37,99,235,0.2); display:flex; justify-content:space-between; align-items:center; gap:8px; font-size:12px; font-weight:900; color:var(--primary);">
+          <span>[${window.escHtml(prefix)}] ${window.escHtml(cName)}</span>
+          <span style="color:${gDone === gList.length ? '#059669' : 'var(--primary)'};">${gDone}/${gList.length}</span>
+        </div>
+        ${gList.map(renderCard).join('')}
+      `;
+    }).join('');
+  } else {
+    bodyHtml = indexed.map(renderCard).join('');
+  }
 
   ddOpenWarehouseModal(
     '<i class="fa-solid fa-clipboard-check" style="color:#059669;"></i> Danh Sách Soạn Hàng',
-    cardsHtml || `<div style="text-align:center; padding:32px; color:var(--text-muted); font-weight:700;">Không có dòng hàng nào trong mục lọc này.</div>`,
+    bodyHtml,
     { isFullscreen: true, subHeadHtml }
   );
   if (prevScrollTop > 0) {
@@ -29658,14 +29824,13 @@ async function ddHandleInvoiceExcelFile(ev) {
     }
 
     const nowTs = Date.now();
-    const preparedItems = parsed.items.map((it, idx) => {
+    const rawPreparedItems = parsed.items.map((it, idx) => {
       const cleanName = ddCleanInvoiceItemName(it.name || it.rawLine || '', it.code || '');
       let exactProd = it._exactProd;
       let matchLevel = exactProd ? 'exact' : 'unmatched';
       let suggestedCode = '';
       let suggestedName = '';
 
-      // Chỉ chạy so khớp tên mờ với các dòng thực sự chưa khớp mã DMS
       if (!exactProd) {
         const matched = ddMatchInvoiceLine({ ...it, name: cleanName });
         if (matched.matchLevel === 'exact' && matched.product) {
@@ -29699,10 +29864,16 @@ async function ddHandleInvoiceExcelFile(ev) {
         unit: packInfo.unit,
         note: '',
         mathWarning: '',
+        mergedCount: 1,
         status: 'pending',
         shortNote: ''
       };
     });
+
+    const preparedItems = ddMergeDuplicatePickingItems(rawPreparedItems);
+    const mergedNotice = rawPreparedItems.length > preparedItems.length
+      ? ` (đã tự gộp ${rawPreparedItems.length - preparedItems.length} dòng trùng mã)`
+      : '';
 
     const elapsedMs = Math.max(1, Math.round(performance.now() - t0));
     const matchedCnt = preparedItems.filter(x => x.matchedCode).length;
@@ -29712,7 +29883,7 @@ async function ddHandleInvoiceExcelFile(ev) {
       submitLabel: `Đẩy ${preparedItems.length} dòng xuống kho`,
       fieldsHtml: `
         <div style="background:rgba(16,185,129,0.1); border:1px solid rgba(16,185,129,0.35); border-radius:10px; padding:9px 11px; font-size:12.5px; color:#047857; font-weight:700; line-height:1.45;">
-          ✓ Đọc xong <b>${preparedItems.length} dòng</b> trong <b>${elapsedMs}ms</b> (tự khớp <b>${matchedCnt}/${preparedItems.length}</b> mã DMS).
+          ✓ Đọc xong <b>${preparedItems.length} mã</b>${mergedNotice} trong <b>${elapsedMs}ms</b> (tự khớp <b>${matchedCnt}/${preparedItems.length}</b> mã DMS).
         </div>
         <div>
           <label style="font-size:11.5px; font-weight:800; color:var(--text-muted);">Tên toa hiển thị trên điện thoại kho</label>
@@ -29734,10 +29905,10 @@ async function ddHandleInvoiceExcelFile(ev) {
               updatedAt: Date.now()
             };
             _ddPickingFilterMode = 'all';
-            ddPersistPickingSession(session);
+            ddPersistPickingSession(session, true);
             ddRenderPickingBoard(session);
             playSystemSound('success');
-            showToast(`Đã đẩy [${pushed.docTitle}] (${preparedItems.length} dòng) xuống điện thoại kho!`, 'success', 3200);
+            showToast(`Đã đẩy [${pushed.docTitle}] (${preparedItems.length} mã) xuống điện thoại kho!`, 'success', 3200);
           } catch (err) {
             alert('❌ Lỗi đẩy toa lên máy chủ: ' + (err?.message || 'kiểm tra Firestore Rules.'));
           }
@@ -29749,6 +29920,276 @@ async function ddHandleInvoiceExcelFile(ev) {
     alert('❌ Không đọc được file Excel: ' + (err?.message || 'Tệp không hợp lệ.'));
   }
 }
+
+// =========================================================================
+// PHẦN 5: KIỂM KHO NHANH (OFFLINE-FIRST 0 CHI PHÍ CLOUD + XUẤT EXCEL THEO HÃNG)
+// =========================================================================
+function ddGetStockCountSession() {
+  const s = ddReadLocalJson(DD_STOCK_COUNT_KEY, null);
+  if (s && Array.isArray(s.items)) return s;
+  return { startedAt: Date.now(), items: [] };
+}
+
+function ddSaveStockCountSession(session) {
+  session.updatedAt = Date.now();
+  ddWriteLocalJson(DD_STOCK_COUNT_KEY, session);
+  window.renderWarehouseToolsBar();
+}
+
+window.ddPickProductToCount = function() {
+  window.ddOpenProductPickerOverlay('Chọn sản phẩm cần kiểm kho', '', (p) => {
+    ddOpenStockCountEntryForm(p);
+  });
+};
+
+window.ddBindBarcodeAndCount = function(barcode) {
+  window.ddOpenProductPickerOverlay(`Gắn mã [${barcode}] & Kiểm kho`, '', async (p) => {
+    const ok = await ddSaveLearnedMeta(p.code, { barcode });
+    if (!ok) return;
+    ddOpenStockCountEntryForm(p);
+  });
+};
+
+window.ddOpenStockCountEntryForm = function(prodObj) {
+  if (!prodObj) return;
+  const session = ddGetStockCountSession();
+  const codeUp = String(prodObj.code || '').trim().toUpperCase();
+  const existing = session.items.find(x => String(x.code || '').trim().toUpperCase() === codeUp) || null;
+  const packSize = Number(prodObj.tyLeQuyDoi || 0);
+  const dvt = prodObj.dvt || 'đv';
+
+  ddOpenMiniFormModal({
+    title: `Kiểm kho [${prodObj.code}]`,
+    submitLabel: 'Lưu & Quét tiếp',
+    fieldsHtml: `
+      <div style="font-size:13px; font-weight:800; color:var(--text-main); line-height:1.35;">${window.escHtml(prodObj.name || '')}</div>
+      <div style="font-size:11.5px; color:var(--text-muted);">ĐVT: <b>${window.escHtml(dvt)}</b> • Q/C: <b>${packSize > 1 ? packSize : '—'}</b></div>
+      ${existing ? `
+        <div style="background:rgba(217,119,6,0.1); border:1px dashed #D97706; border-radius:9px; padding:7px 9px; font-size:12px; color:#B45309; font-weight:800;">
+          Đã kiểm trước đó: <b>${existing.cartons} Thùng + ${existing.oddQty} ${window.escHtml(dvt)}</b> (Tổng ${existing.totalQty.toLocaleString('en-US')})
+          <label style="display:flex; align-items:center; gap:6px; margin-top:5px; color:var(--text-main); cursor:pointer;">
+            <input type="checkbox" name="addMode" checked style="width:16px; height:16px; margin:0; -webkit-appearance:checkbox; appearance:auto;">
+            Cộng dồn thêm vào số đã kiểm (bỏ tích để ghi đè)
+          </label>
+        </div>
+      ` : ''}
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+        <div>
+          <label style="font-size:11.5px; font-weight:800; color:var(--text-muted);">Số Thùng / Kiện</label>
+          <input type="number" min="0" step="1" name="cartons" value="${existing ? '' : ''}" placeholder="0" style="margin:4px 0 0; padding:10px; font-size:17px; font-weight:900;">
+        </div>
+        <div>
+          <label style="font-size:11.5px; font-weight:800; color:var(--text-muted);">Số Lẻ (${window.escHtml(dvt)})</label>
+          <input type="number" min="0" step="1" name="oddQty" value="" placeholder="0" style="margin:4px 0 0; padding:10px; font-size:17px; font-weight:900;">
+        </div>
+      </div>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+        <div>
+          <label style="font-size:11.5px; font-weight:800; color:var(--text-muted);">HSD gần nhất (tùy chọn)</label>
+          <input type="text" name="expiryDate" value="${window.escHtml(existing?.expiryDate || '')}" placeholder="VD: 12/2027" style="margin:4px 0 0; padding:9px; font-size:14px;">
+        </div>
+        <div>
+          <label style="font-size:11.5px; font-weight:800; color:var(--text-muted);">Ghi chú</label>
+          <input type="text" name="note" value="${window.escHtml(existing?.note || '')}" placeholder="Bể, cận date..." style="margin:4px 0 0; padding:9px; font-size:14px;">
+        </div>
+      </div>
+      <label style="display:flex; align-items:center; gap:7px; font-size:12px; font-weight:700; color:var(--text-muted); cursor:pointer;">
+        <input type="checkbox" name="continueScan" checked style="width:16px; height:16px; margin:0; -webkit-appearance:checkbox; appearance:auto;">
+        Tự mở lại camera quét mã tiếp theo sau khi lưu
+      </label>
+    `,
+    onSubmit: (form) => {
+      const cIn = Math.max(0, Number(form.cartons.value) || 0);
+      const oIn = Math.max(0, Number(form.oddQty.value) || 0);
+      const isAdd = Boolean(existing && form.addMode && form.addMode.checked);
+      if (cIn === 0 && oIn === 0 && !existing) {
+        alert('Vui lòng nhập ít nhất số Thùng hoặc số Lẻ.');
+        return false;
+      }
+
+      let finalC = isAdd ? (Number(existing.cartons || 0) + cIn) : cIn;
+      let finalO = isAdd ? (Number(existing.oddQty || 0) + oIn) : oIn;
+      if (packSize > 1 && packSize < 900 && finalO >= packSize) {
+        finalC += Math.floor(finalO / packSize);
+        finalO = Math.round((finalO % packSize) * 100) / 100;
+      }
+      const totalQty = (packSize > 1 && packSize < 900) ? Math.round((finalC * packSize + finalO) * 100) / 100 : (finalC + finalO);
+
+      const entry = {
+        code: prodObj.code,
+        name: prodObj.name || '',
+        dvt,
+        packSize: (packSize > 1 && packSize < 900) ? packSize : 0,
+        cartons: finalC,
+        oddQty: finalO,
+        totalQty,
+        expiryDate: String(form.expiryDate.value || '').trim(),
+        note: String(form.note.value || '').trim(),
+        countedAt: new Date().toISOString()
+      };
+
+      const sNow = ddGetStockCountSession();
+      const idx = sNow.items.findIndex(x => String(x.code || '').trim().toUpperCase() === codeUp);
+      if (idx > -1) sNow.items[idx] = entry;
+      else sNow.items.unshift(entry);
+      ddSaveStockCountSession(sNow);
+      playSystemSound('success');
+      showToast(`Đã lưu kiểm kho [${prodObj.code}]: ${finalC}T + ${finalO} ${dvt}`, 'success', 2200);
+
+      if (form.continueScan && form.continueScan.checked) {
+        setTimeout(() => ddStartBarcodeScanner('count'), 60);
+      } else {
+        setTimeout(() => ddOpenStockCountModal(), 60);
+      }
+      return true;
+    }
+  });
+};
+
+window.ddDeleteStockCountItem = function(code) {
+  const s = ddGetStockCountSession();
+  const up = String(code || '').trim().toUpperCase();
+  s.items = s.items.filter(x => String(x.code || '').trim().toUpperCase() !== up);
+  ddSaveStockCountSession(s);
+  ddOpenStockCountModal();
+};
+
+window.ddClearStockCountSession = async function() {
+  const ok = await window.showCustomConfirm('Xóa Phiên Kiểm Kho', 'Xóa sạch toàn bộ số liệu kiểm kho đang lưu tạm trên máy này?', 'fa-trash', 'Xóa sạch', 'Hủy');
+  if (!ok) return;
+  localStorage.removeItem(DD_STOCK_COUNT_KEY);
+  _ddStockCountBrandFilter = 'all';
+  window.renderWarehouseToolsBar();
+  ddOpenStockCountModal();
+};
+
+window.ddExportStockCountExcel = function() {
+  const s = ddGetStockCountSession();
+  if (!s.items || s.items.length === 0) return alert('Chưa có mã hàng nào được kiểm để xuất Excel.');
+  if (typeof XLSX === 'undefined') return alert('Thư viện Excel chưa sẵn sàng.');
+
+  const compNameMap = new Map();
+  (typeof companyList !== 'undefined' && Array.isArray(companyList) ? companyList : []).forEach(c => {
+    const k = String(c.maCtu || '').trim().toUpperCase();
+    if (k) compNameMap.set(k, c.tenCtu || '');
+  });
+
+  const sorted = [...s.items].sort((a, b) => String(a.code || '').localeCompare(String(b.code || ''), 'vi'));
+  const rows = sorted.map((it, idx) => {
+    const prefix = String(it.code || '').trim().slice(0, 2).toUpperCase();
+    return {
+      'STT': idx + 1,
+      'Mã Hãng': prefix,
+      'Tên Hãng': compNameMap.get(prefix) || '',
+      'Mã SP': it.code,
+      'Tên Sản Phẩm': it.name,
+      'ĐVT': it.dvt || '',
+      'Q/C': it.packSize || '',
+      'Số Thùng': Number(it.cartons || 0),
+      'Số Lẻ': Number(it.oddQty || 0),
+      'Tổng Quy Đổi': Number(it.totalQty || 0),
+      'HSD Gần Nhất': it.expiryDate || '',
+      'Ghi Chú': it.note || '',
+      'Thời Gian Kiểm': ddFormatTicketTime(it.countedAt),
+      'Người Kiểm': currentUser ? `[${currentUser.code || ''}] ${currentUser.name || ''}` : ''
+    };
+  });
+
+  const ws = XLSX.utils.json_to_sheet(rows);
+  ws['!cols'] = Object.keys(rows[0]).map(k => ({ wch: Math.min(42, Math.max(10, k.length + 5)) }));
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'KiemKho');
+  XLSX.writeFile(wb, `KiemKho_${ddGetTodayVnYmd()}.xlsx`);
+  playSystemSound('success');
+  showToast(`Đã xuất file Excel kiểm kho (${rows.length} mã)!`, 'success', 2600);
+};
+
+window.ddOpenStockCountModal = function(brandFilter = null) {
+  if (brandFilter !== null) _ddStockCountBrandFilter = brandFilter || 'all';
+  const s = ddGetStockCountSession();
+  const items = s.items || [];
+
+  const compNameMap = new Map();
+  (typeof companyList !== 'undefined' && Array.isArray(companyList) ? companyList : []).forEach(c => {
+    const k = String(c.maCtu || '').trim().toUpperCase();
+    if (k) compNameMap.set(k, c.tenCtu || '');
+  });
+
+  const brands = Array.from(new Set(items.map(it => String(it.code || '').trim().slice(0, 2).toUpperCase()).filter(Boolean))).sort();
+  if (_ddStockCountBrandFilter !== 'all' && !brands.includes(_ddStockCountBrandFilter)) _ddStockCountBrandFilter = 'all';
+
+  const visible = items.filter(it => _ddStockCountBrandFilter === 'all' || String(it.code || '').trim().slice(0, 2).toUpperCase() === _ddStockCountBrandFilter);
+  const sumCartons = visible.reduce((a, x) => a + Number(x.cartons || 0), 0);
+
+  const subHeadHtml = `
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; font-size:12.5px; font-weight:800;">
+      <span>Đã kiểm: <b style="color:#059669;">${visible.length} mã</b> • Tổng <b style="color:var(--primary);">${sumCartons.toLocaleString('en-US')} Thùng</b></span>
+      <span style="font-size:11px; color:var(--text-muted);">Lưu offline trên máy</span>
+    </div>
+    <div class="wh-pick-toolbar" style="margin-bottom:${brands.length > 1 ? '8px' : '0'};">
+      <button type="button" class="btn btn-amber btn-sm" onclick="ddStartBarcodeScanner('count')" style="padding:6px 11px; font-weight:800;"><i class="fa-solid fa-barcode"></i> Quét mã</button>
+      <button type="button" class="btn btn-blue btn-sm" onclick="ddPickProductToCount()" style="padding:6px 11px; font-weight:800;"><i class="fa-solid fa-plus"></i> Chọn tay</button>
+      <button type="button" class="btn btn-green btn-sm" onclick="ddExportStockCountExcel()" style="padding:6px 11px; font-weight:800;"><i class="fa-solid fa-file-excel"></i> Xuất Excel</button>
+      ${items.length > 0 ? `<button type="button" class="sales-ghost-btn" onclick="ddClearStockCountSession()" style="color:var(--rose); border-color:rgba(225,29,72,0.28);"><i class="fa-solid fa-trash"></i> Xóa phiên</button>` : ''}
+    </div>
+    ${brands.length > 1 ? `
+      <select onchange="ddOpenStockCountModal(this.value)" style="margin:0; padding:7px 10px; font-size:12.5px; font-weight:800; border-radius:8px; color:var(--primary);">
+        <option value="all" ${_ddStockCountBrandFilter === 'all' ? 'selected' : ''}>Tất cả hãng đã kiểm (${items.length} mã)</option>
+        ${brands.map(b => `<option value="${window.escHtml(b)}" ${_ddStockCountBrandFilter === b ? 'selected' : ''}>[${window.escHtml(b)}] ${window.escHtml(compNameMap.get(b) || ('Hãng ' + b))}</option>`).join('')}
+      </select>
+    ` : ''}
+  `;
+
+  const bodyHtml = visible.length > 0 ? visible.map(it => {
+    const safeCode = window.escJsStr(it.code || '');
+    const pObj = products.find(p => String(p.code || '').trim().toUpperCase() === String(it.code || '').trim().toUpperCase());
+    const qtyMain = (it.cartons > 0 && it.oddQty > 0)
+      ? `${it.cartons} Thùng + ${it.oddQty} ${it.dvt}`
+      : (it.cartons > 0 ? `${it.cartons} Thùng` : `${it.oddQty || it.totalQty} ${it.dvt}`);
+    return `
+      <div class="wh-pick-card" style="border-left-color:#D97706;">
+        <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
+          <div style="min-width:0; flex:1;">
+            <span style="background:var(--prod-code-bg); color:var(--primary); padding:1px 7px; border-radius:5px; font-size:11px; font-weight:800;">${window.escHtml(it.code)}</span>
+            <div class="wh-pick-name" style="margin-top:3px;">${window.escHtml(it.name)}</div>
+          </div>
+          <span style="font-size:11px; color:var(--text-muted); white-space:nowrap;">${window.escHtml(ddFormatTicketTime(it.countedAt))}</span>
+        </div>
+        <div class="wh-pick-qty-bar">
+          <span class="wh-pick-qty-main">${window.escHtml(qtyMain)}</span>
+          <span class="wh-pick-qty-meta">${it.packSize > 1 ? `Tổng ${Number(it.totalQty || 0).toLocaleString('en-US')} ${window.escHtml(it.dvt)} • Q/C ${it.packSize}` : ''}</span>
+        </div>
+        ${(it.expiryDate || it.note) ? `
+          <div style="font-size:11.5px; color:var(--text-muted); margin-top:5px;">
+            ${it.expiryDate ? `HSD: <b style="color:#B45309;">${window.escHtml(it.expiryDate)}</b>` : ''}
+            ${(it.expiryDate && it.note) ? ' • ' : ''}
+            ${it.note ? window.escHtml(it.note) : ''}
+          </div>
+        ` : ''}
+        <div class="wh-pick-actions">
+          <button type="button" class="sales-ghost-btn wh-pick-btn-done" style="color:var(--primary);" onclick="const p=products.find(x=>String(x.code||'').trim().toUpperCase()==='${safeCode.toUpperCase()}'); if(p) ddOpenStockCountEntryForm(p);">
+            <i class="fa-solid fa-plus"></i> Cộng thêm / Sửa
+          </button>
+          <button type="button" class="sales-ghost-btn wh-pick-btn-icon" style="color:var(--rose);" onclick="ddDeleteStockCountItem('${safeCode}')">
+            <i class="fa-solid fa-trash"></i>
+          </button>
+        </div>
+      </div>
+    `;
+  }).join('') : `
+    <div style="text-align:center; padding:36px 16px; color:var(--text-muted); font-size:13px; font-weight:700; line-height:1.6;">
+      <i class="fa-solid fa-boxes-packing fa-2x" style="color:#D97706; margin-bottom:10px;"></i><br>
+      Bấm <b>Quét mã</b> hoặc <b>Chọn tay</b> để bắt đầu kiểm tồn thực tế.<br>
+      Dữ liệu lưu an toàn trên máy, không tốn chi phí cloud, xong bấm <b>Xuất Excel</b> đối chiếu sổ.
+    </div>
+  `;
+
+  ddOpenWarehouseModal(
+    '<i class="fa-solid fa-boxes-packing" style="color:#D97706;"></i> Kiểm Kho Nhanh',
+    bodyHtml,
+    { isFullscreen: true, subHeadHtml }
+  );
+};
 </script>
 </body>
 </html>
