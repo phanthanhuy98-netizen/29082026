@@ -20183,6 +20183,7 @@ window.openFleetMoreMenu = function() {
       ${isHighLevel ? `<button class="sales-ghost-btn" style="width:100%;justify-content:flex-start;margin-bottom:6px;" onclick="document.getElementById('fleetMoreWrap').remove(); openFleetHandoverModal();"><i class="fa-solid fa-handshake" style="color:#0284C7;"></i> Lập biên bản Bàn giao xe</button>` : ''}
       <div style="height:1px;background:var(--card-border);margin:6px 0;"></div>
       <button class="sales-ghost-btn" style="width:100%;justify-content:flex-start;margin-bottom:6px;color:#0068FF;" onclick="document.getElementById('fleetMoreWrap').remove(); copyFleetDailyZaloBrief();"><i class="fa-regular fa-copy"></i> Copy bản tin nhắc việc Zalo</button>
+      <button class="sales-ghost-btn" style="width:100%;justify-content:flex-start;margin-bottom:6px;color:#0284C7;font-weight:800;" onclick="document.getElementById('fleetMoreWrap').remove(); openFleetZaloOdoModal('zalo');"><i class="fa-solid fa-paper-plane"></i> Nhắc Zalo &amp; Nạp Excel KM</button>
       ${isHighLevel ? `<button class="sales-ghost-btn" style="width:100%;justify-content:flex-start;margin-bottom:6px;color:#BE123C;" onclick="document.getElementById('fleetMoreWrap').remove(); openFleetDriverSettlementModal();"><i class="fa-solid fa-file-invoice-dollar"></i> Chốt phạt &amp; định mức theo Tài xế</button>` : ''}
       ${isHighLevel ? `<button class="sales-ghost-btn" style="width:100%;justify-content:flex-start;margin-bottom:6px;" onclick="document.getElementById('fleetMoreWrap').remove(); openFleetMeterCycleSettingsModal();"><i class="fa-solid fa-sliders" style="color:#0284C7;"></i> Cài đặt chu kỳ nhắc KM (15/30ng)</button>` : ''}
       ${isHighLevel ? `<button class="sales-ghost-btn" style="width:100%;justify-content:flex-start;margin-bottom:6px;" onclick="document.getElementById('fleetMoreWrap').remove(); openVehicleFormModal();"><i class="fa-solid fa-truck-medical" style="color:#2563EB;"></i> Thêm xe mới</button>` : ''}
@@ -20468,6 +20469,7 @@ window.openBulkMeterModal = function(focusVehicleId = '', initialFilter = 'all')
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-shrink:0;">
           <h3 style="font-size:16px;font-weight:900;margin:0;"><i class="fa-solid fa-gauge-high" style="color:var(--primary);"></i> Cập Nhật KM / Giờ Máy Nhanh</h3>
           <div style="display:flex; gap:6px; align-items:center;">
+          <button type="button" class="sales-ghost-btn" onclick="openFleetZaloOdoModal('zalo')" style="padding:4px 9px; color:#0068FF; border-color:rgba(0,104,255,0.3); font-weight:800;" title="Nhắc tài xế qua Zalo & Nạp Excel từ Google Form"><i class="fa-solid fa-paper-plane"></i> Zalo / Excel</button>
             ${window.isFleetHighLevel() ? `<button type="button" class="sales-ghost-btn" onclick="openFleetMeterCycleSettingsModal()" style="padding:4px 9px; color:#0284C7;" title="Cài chu kỳ 15/30 ngày theo loại xe"><i class="fa-solid fa-sliders"></i> Chu kỳ</button>` : ''}
             <button type="button" class="sales-ghost-btn" onclick="closeDynamicModal()" style="padding:4px 9px;">✖ Đóng</button>
           </div>
@@ -20622,7 +20624,841 @@ window.saveBulkMeters = async function() {
     alert("⛔ Lỗi lưu KM nhanh: " + err.message);
   }
 };
+// =========================================================================
+// MODULE: NHẮC CẬP NHẬT KM QUA ZALO (GOOGLE FORM) & NẠP EXCEL DUYỆT HÀNG LOẠT
+// =========================================================================
+window._fleetZaloOdoTab = 'zalo';          // 'zalo' | 'import' | 'settings'
+window._fleetZaloOdoFilter = 'due';        // 'due' | 'all' | 'truck' | 'car' | 'forklift'
+window._fleetZaloOdoUnit = 'all';
+window._fleetZaloOdoSearch = '';
+window._fleetOdoImportPreview = null;
 
+const FLEET_ZALO_ODO_DEFAULT_CFG = {
+  formUrl: '',
+  plateEntry: '',
+  driverEntry: '',
+  noteEntry: '',
+  reminderNote: 'Anh vui lòng điền đủ các chữ số trên đồng hồ (không bỏ số 0), chụp 1 tấm ảnh đồng hồ rõ nét và ghi chú lại nếu xe có hư hỏng, tiếng kêu lạ hoặc cần bảo dưỡng/thay lốp.'
+};
+
+window.getFleetZaloOdoConfig = function() {
+  try {
+    const raw = JSON.parse(localStorage.getItem('dms_fleet_config') || 'null');
+    if (raw && raw.zaloOdoForm && typeof raw.zaloOdoForm === 'object') {
+      return { ...FLEET_ZALO_ODO_DEFAULT_CFG, ...raw.zaloOdoForm };
+    }
+  } catch (_) {}
+  return { ...FLEET_ZALO_ODO_DEFAULT_CFG };
+};
+
+// Tự tạo link Google Form điền sẵn Biển số & Tên tài xế (Pre-filled URL)
+window.buildFleetVehicleFormUrl = function(v, cfg = null) {
+  const c = cfg || window.getFleetZaloOdoConfig();
+  const base = String(c.formUrl || '').trim();
+  if (!base) return '';
+  if (!v || (!c.plateEntry && !c.driverEntry)) return base;
+  try {
+    const u = new URL(base);
+    if (c.plateEntry) u.searchParams.set(c.plateEntry.trim(), v.plateNumber || '');
+    if (c.driverEntry && v.driverName) u.searchParams.set(c.driverEntry.trim(), v.driverName);
+    if (c.noteEntry) {
+      const unit = v.meterUnit || window.getFleetVehicleTypeMeta(v.type).meterUnit;
+      u.searchParams.set(c.noteEntry.trim(), `KM kỳ trước: ${Number(v.currentMeter || 0).toLocaleString('en-US')} ${unit}`);
+    }
+    return u.toString();
+  } catch (_) {
+    return base;
+  }
+};
+
+// Tạo nội dung tin nhắn Zalo chuẩn, sạch ký tự (dán chuẩn Zalo & Excel)
+window.buildFleetZaloSingleMessage = function(v, cfg = null) {
+  const c = cfg || window.getFleetZaloOdoConfig();
+  const ev = window.evaluateVehicleAlerts(v);
+  const isF = ev.meta.key === 'forklift';
+  const unitLbl = ev.unit;
+  const meterTitle = isF ? 'GIỜ MÁY' : 'SỐ KM (ODO)';
+  const curM = Number(v.currentMeter || 0);
+  const drvName = v.driverName || 'Anh/Chị';
+  const lastDateTxt = ev.lastMeterUpdatedDate ? ` (ngày ${formatDateDDMMYYYY(ev.lastMeterUpdatedDate)})` : '';
+  const cycleTxt = ev.meterReminderDays > 0 ? `chu kỳ ${ev.meterReminderDays} ngày` : 'định kỳ';
+  const nextMaintTxt = ev.nextMeter > 0
+    ? `\n• Mốc bảo dưỡng lớn tiếp theo: ${ev.nextMeter.toLocaleString('en-US')} ${unitLbl}${ev.remainMeter !== null ? (ev.remainMeter <= 0 ? ` (ĐÃ QUÁ HẠN ${Math.abs(ev.remainMeter).toLocaleString('en-US')} ${unitLbl})` : ` (còn ${ev.remainMeter.toLocaleString('en-US')} ${unitLbl})`) : ''}`
+    : '';
+  const formLink = window.buildFleetVehicleFormUrl(v, c);
+
+  const lines = [
+    `[NHẮC CẬP NHẬT ${meterTitle} ĐỊNH KỲ — XE ${v.plateNumber}]`,
+    `Chào ${drvName}, hôm nay đến kỳ chốt ${isF ? 'giờ máy' : 'số KM'} xe ${v.name || v.plateNumber} (${cycleTxt}).`,
+    `• Chỉ số kỳ trước: ${curM > 0 ? curM.toLocaleString('en-US') + ' ' + unitLbl + lastDateTxt : 'Chưa có số gốc'}${nextMaintTxt}`
+  ];
+  if (c.reminderNote) {
+    lines.push(`• Lưu ý: ${c.reminderNote}`);
+  }
+  if (formLink) {
+    lines.push(`-> Bấm link sau để điền ${isF ? 'giờ máy' : 'số KM'} & ghi chú tình trạng xe:\n${formLink}`);
+  } else {
+    lines.push(`-> Vui lòng nhắn lại: "${v.plateNumber} - [Số ${isF ? 'giờ' : 'KM'} hiện tại] - [Ghi chú nếu xe có lỗi]" và gửi kèm 1 ảnh đồng hồ.`);
+  }
+  return lines.join('\n');
+};
+
+window.sendFleetZaloRemindSingle = async function(vehId, openZaloApp = true) {
+  const v = (window.fleetVehicles || []).find(x => x.id === vehId);
+  if (!v) return;
+  const msg = window.buildFleetZaloSingleMessage(v);
+  const drv = window.resolveVehicleDriver(v);
+  const phone = String(drv?.phone || '').replace(/[^0-9]/g, '');
+
+  try {
+    await navigator.clipboard.writeText(msg);
+    if (typeof playSystemSound === 'function') playSystemSound('success');
+    if (openZaloApp && phone) {
+      showToast(`Đã copy tin nhắc xe ${v.plateNumber} — đang mở Zalo ${drv.fullName} (chỉ cần bấm Dán & Gửi)!`, 'success', 3500);
+      window.open(`https://zalo.me/${phone}`, '_blank');
+    } else if (openZaloApp && !phone) {
+      showToast(`Đã copy tin nhắc xe ${v.plateNumber} (tài xế chưa có SĐT trên app — hãy mở Zalo và dán)!`, 'warning', 3500);
+    } else {
+      showToast(`Đã copy tin nhắn nhắc KM xe ${v.plateNumber}!`, 'success', 2400);
+    }
+  } catch (_) {
+    ddOpenMiniFormModal({
+      title: `Tin nhắn nhắc KM — ${v.plateNumber}`,
+      submitLabel: 'Đóng',
+      fieldsHtml: `<textarea rows="9" readonly onclick="this.select()" style="margin:0; padding:10px; font-size:13px;">${window.escHtml(msg)}</textarea>`,
+      onSubmit: () => true
+    });
+  }
+};
+
+window.copyFleetZaloGroupRemind = async function() {
+  const cfg = window.getFleetZaloOdoConfig();
+  const list = window.getFilteredFleetZaloOdoVehicles();
+  if (list.length === 0) return alert('Không có xe nào trong danh sách lọc hiện tại để tạo tin nhắc nhóm.');
+
+  const { todayStr } = window.getVnTodayAndMonth();
+  const lines = [
+    `=== NHẮC CẬP NHẬT SỐ KM / GIỜ MÁY ĐỊNH KỲ (${formatDateDDMMYYYY(todayStr)}) ===`,
+    `Đề nghị anh em tài xế & thủ kho phụ trách ${list.length} xe sau chốt chỉ số đồng hồ trong hôm nay:`
+  ];
+  list.forEach(({ v, ev }, i) => {
+    const curM = Number(v.currentMeter || 0);
+    const drv = v.driverName ? ` (${v.driverName})` : '';
+    const dueTag = ev.alerts.find(a => a.kind === 'meter')
+      ? ` — ${ev.alerts.find(a => a.kind === 'meter').text}`
+      : (ev.isMissingInitialMeter ? ' — Chưa nhập lần đầu' : '');
+    lines.push(`${i + 1}. ${v.plateNumber}${drv}: kỳ trước ${curM.toLocaleString('en-US')} ${ev.unit}${dueTag}`);
+  });
+  if (cfg.reminderNote) lines.push(`\nLưu ý: ${cfg.reminderNote}`);
+  if (cfg.formUrl) lines.push(`\n-> Bấm link điền số KM & ghi chú tình trạng xe:\n${cfg.formUrl}`);
+  else lines.push(`\n-> Trả lời theo mẫu: Biển số - Số KM hiện tại - Ghi chú tình trạng xe (kèm ảnh đồng hồ).`);
+
+  const text = lines.join('\n');
+  try {
+    await navigator.clipboard.writeText(text);
+    if (typeof playSystemSound === 'function') playSystemSound('success');
+    showToast(`Đã copy bản tin nhắc nhóm Zalo (${list.length} xe)!`, 'success', 3000);
+  } catch (_) {
+    ddOpenMiniFormModal({
+      title: `Bản tin nhắc nhóm Zalo (${list.length} xe)`,
+      submitLabel: 'Đóng',
+      fieldsHtml: `<textarea rows="10" readonly onclick="this.select()" style="margin:0; padding:10px; font-size:13px;">${window.escHtml(text)}</textarea>`,
+      onSubmit: () => true
+    });
+  }
+};
+
+window.getFilteredFleetZaloOdoVehicles = function() {
+  const active = (window.fleetVehicles || []).filter(v => v && !v.isDeleted && v.status !== 'inactive');
+  const fMode = window._fleetZaloOdoFilter || 'due';
+  const fUnit = window._fleetZaloOdoUnit || 'all';
+  const rawQ = String(window._fleetZaloOdoSearch || '').trim();
+
+  const evaluated = active.map(v => {
+    const ev = window.evaluateVehicleAlerts(v);
+    const meterAlert = ev.alerts.find(a => a.kind === 'meter') || null;
+    const isDue = Boolean(meterAlert) || Boolean(ev.isMissingInitialMeter);
+    const isDanger = meterAlert?.level === 'danger';
+    const drv = window.resolveVehicleDriver(v);
+    return { v, ev, drv, meterAlert, isDue, isDanger };
+  });
+
+  return evaluated.filter(({ v, ev, drv, isDue }) => {
+    const u = String(v.unitName || '').trim();
+    if (fUnit === '__none__' && u) return false;
+    if (fUnit !== 'all' && fUnit !== '__none__' && u !== fUnit) return false;
+    if (fMode === 'due' && !isDue) return false;
+    if (['truck', 'car', 'forklift'].includes(fMode) && ev.meta.key !== fMode) return false;
+    if (rawQ) {
+      const hay = `${v.plateNumber || ''} ${v.name || ''} ${v.driverName || ''} ${drv?.phone || ''} ${u}`;
+      if (!window.matchFleetSmartSearch(rawQ, v.plateNumber, hay).matched) return false;
+    }
+    return true;
+  }).sort((a, b) => {
+    if (a.isDanger !== b.isDanger) return a.isDanger ? -1 : 1;
+    if (a.isDue !== b.isDue) return a.isDue ? -1 : 1;
+    return String(a.v.plateNumber || '').localeCompare(String(b.v.plateNumber || ''), 'vi');
+  });
+};
+
+// Tự tách Pre-fill URL của Google Form thành Form URL + entry IDs
+window.parseGooglePrefillLinkToInputs = function() {
+  const raw = String(document.getElementById('fzPrefillPasteInp')?.value || '').trim();
+  if (!raw) return;
+  try {
+    const u = new URL(raw);
+    const entries = [];
+    u.searchParams.forEach((val, key) => {
+      if (/^entry\.\d+$/.test(key)) entries.push({ key, val });
+    });
+    const baseUrl = `${u.origin}${u.pathname}`;
+    const fInp = document.getElementById('fzFormUrl');
+    if (fInp) fInp.value = baseUrl;
+
+    let plateKey = '', driverKey = '', noteKey = '';
+    entries.forEach(({ key, val }) => {
+      const low = removeAccents(String(val || '')).toLowerCase();
+      if (!plateKey && (low.includes('bien') || /\d{2}[a-z]/.test(low) || low.includes('93') || low.includes('xn'))) plateKey = key;
+      else if (!driverKey && (low.includes('tai') || low.includes('ten') || low.includes('nguyen') || low.includes('tx'))) driverKey = key;
+      else if (!noteKey && (low.includes('km') || low.includes('ghi') || low.includes('cu'))) noteKey = key;
+    });
+    if (!plateKey && entries[0]) plateKey = entries[0].key;
+    if (!driverKey && entries[1]) driverKey = entries[1].key;
+
+    if (plateKey && document.getElementById('fzPlateEntry')) document.getElementById('fzPlateEntry').value = plateKey;
+    if (driverKey && document.getElementById('fzDriverEntry')) document.getElementById('fzDriverEntry').value = driverKey;
+    if (noteKey && document.getElementById('fzNoteEntry')) document.getElementById('fzNoteEntry').value = noteKey;
+
+    showToast(`Đã tự tách Link Form & ${entries.length} trường Pre-fill! Bấm Lưu để áp dụng.`, 'success', 2800);
+  } catch (_) {
+    alert('⚠️ Đường link vừa dán chưa đúng định dạng URL (phải bắt đầu bằng https://...).');
+  }
+};
+
+window.saveFleetZaloOdoConfig = async function(e) {
+  e.preventDefault();
+  if (!window.isFleetHighLevel()) return alert('⛔ Chỉ Admin hoặc Manager mới có quyền lưu cấu hình Form!');
+  const cfgObj = {
+    formUrl: String(document.getElementById('fzFormUrl')?.value || '').trim(),
+    plateEntry: String(document.getElementById('fzPlateEntry')?.value || '').trim(),
+    driverEntry: String(document.getElementById('fzDriverEntry')?.value || '').trim(),
+    noteEntry: String(document.getElementById('fzNoteEntry')?.value || '').trim(),
+    reminderNote: String(document.getElementById('fzReminderNote')?.value || '').trim()
+  };
+
+  const btn = document.getElementById('btnSaveFzConfig');
+  if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Đang lưu...'; }
+  try {
+    const nowIso = new Date().toISOString();
+    await setDoc(doc(db, 'systemMeta', 'fleetConfig'), {
+      zaloOdoForm: cfgObj,
+      updatedAt: nowIso,
+      updatedBy: currentUser?.code || ''
+    }, { merge: true });
+
+    let localCfg = {};
+    try { localCfg = JSON.parse(localStorage.getItem('dms_fleet_config') || '{}') || {}; } catch (_) {}
+    localCfg.zaloOdoForm = cfgObj;
+    localStorage.setItem('dms_fleet_config', JSON.stringify(localCfg));
+
+    if (typeof playSystemSound === 'function') playSystemSound('success');
+    showToast('Đã lưu cấu hình Link Form & lời nhắc đồng bộ đám mây!', 'success', 2600);
+    window.openFleetZaloOdoModal('zalo');
+  } catch (err) {
+    if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fa-solid fa-floppy-disk"></i> Lưu Cấu Hình Đồng Bộ Đám Mây'; }
+    alert('⛔ Lỗi lưu cấu hình: ' + err.message);
+  }
+};
+
+// =========================================================================
+// NẠP EXCEL / CSV TỪ GOOGLE FORM -> ĐỐI CHIẾU & DUYỆT CẬP NHẬT KM
+// =========================================================================
+window.downloadFleetOdoImportTemplate = function() {
+  const sample = (window.fleetVehicles || []).filter(v => !v.isDeleted && v.status !== 'inactive').slice(0, 5).map(v => {
+    const unit = v.meterUnit || window.getFleetVehicleTypeMeta(v.type).meterUnit;
+    return {
+      'Dấu thời gian': `${formatDateDDMMYYYY(window.getVnTodayAndMonth().todayStr)} 08:30:00`,
+      'Biển số xe': v.plateNumber || '',
+      'Tài xế': v.driverName || '',
+      'Số KM / Giờ máy hiện tại': Number(v.currentMeter || 0) + (unit === 'giờ' ? 30 : 850),
+      'Ghi chú tình trạng xe': '',
+      'Ảnh đồng hồ (Link)': ''
+    };
+  });
+  const rows = sample.length > 0 ? sample : [{
+    'Dấu thời gian': '18/12/2026 08:30:00',
+    'Biển số xe': '93H-075.78',
+    'Tài xế': 'Nguyễn Văn A',
+    'Số KM / Giờ máy hiện tại': 46200,
+    'Ghi chú tình trạng xe': 'Xe chạy bình thường',
+    'Ảnh đồng hồ (Link)': ''
+  }];
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), 'CapNhat_KM');
+  XLSX.writeFile(wb, `Mau_CapNhat_KM_TaiXe_${window.getVnTodayAndMonth().todayStr}.xlsx`);
+};
+
+function ddParseFormTimestampMs(val) {
+  if (val === undefined || val === null || val === '') return 0;
+  if (typeof val === 'number' && val > 20000 && val < 90000) {
+    return Date.UTC(1899, 11, 30) + Math.round(val * 86400000);
+  }
+  const s = String(val).trim();
+  const m = s.match(/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})(?:\s+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?/);
+  if (m) {
+    let a = parseInt(m[1], 10), b = parseInt(m[2], 10), y = parseInt(m[3], 10);
+    if (y < 100) y += 2000;
+    const hh = parseInt(m[4] || '0', 10), mi = parseInt(m[5] || '0', 10), ss = parseInt(m[6] || '0', 10);
+    // Google Form tiếng Việt dùng DD/MM/YYYY, tiếng Anh có thể dùng MM/DD/YYYY
+    const day = a > 12 ? a : (b > 12 ? b : a);
+    const mon = a > 12 ? b : (b > 12 ? a : b);
+    return new Date(y, mon - 1, day, hh, mi, ss).getTime() || 0;
+  }
+  const parsed = Date.parse(s);
+  return isNaN(parsed) ? 0 : parsed;
+}
+
+window.handleFleetOdoExcelImportFile = function(ev) {
+  const file = ev.target.files?.[0];
+  ev.target.value = '';
+  if (!file) return;
+  if (typeof XLSX === 'undefined') return alert('Thư viện đọc Excel chưa sẵn sàng.');
+
+  const normKey = (k) => removeAccents(String(k || '')).toLowerCase().replace(/[^a-z0-9]/g, '');
+  const normPlate = (s) => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const pickByRules = (rowObj, tests) => {
+    for (const [k, v] of Object.entries(rowObj)) {
+      if (v === undefined || v === null || String(v).trim() === '') continue;
+      const nk = normKey(k);
+      if (tests.some(fn => fn(nk))) return v;
+    }
+    return '';
+  };
+
+  const reader = new FileReader();
+  reader.onload = (e) => {
+    try {
+      const wb = XLSX.read(new Uint8Array(e.target.result), { type: 'array', cellStyles: false, cellFormula: false, cellHTML: false });
+      const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: '' });
+      if (!rows.length) return alert('⚠️ File Excel không có dòng dữ liệu nào.');
+
+      const vehByNormPlate = new Map();
+      (window.fleetVehicles || []).filter(v => !v.isDeleted).forEach(v => {
+        const np = normPlate(v.plateNumber);
+        if (np) vehByNormPlate.set(np, v);
+      });
+
+      const latestByVehId = new Map();
+      const unmatched = [];
+      let totalValidRows = 0;
+
+      rows.forEach((r, idx) => {
+        const rawPlate = String(pickByRules(r, [
+          k => k.includes('bienso') || k === 'bks' || k.includes('plate') || k.includes('maxe') || k === 'xe'
+        ])).trim();
+        const rawMeterVal = pickByRules(r, [
+          k => k.includes('sokm') || k.includes('odo') || k.includes('giomay') || k.includes('chiso') || k.includes('dongho') || k === 'km' || k === 'gio'
+        ]);
+        const newMeter = window.parseFleetNum(rawMeterVal);
+        if (!rawPlate && newMeter <= 0) return;
+
+        const rawTime = pickByRules(r, [k => k.includes('dauthoigian') || k.includes('timestamp') || k.includes('ngay') || k.includes('thoigian')]);
+        const rawDriver = String(pickByRules(r, [k => k.includes('taixe') || k.includes('hoten') || k.includes('nguoigui') || k.includes('phutrach')])).trim();
+        const rawNote = String(pickByRules(r, [k => k.includes('ghichu') || k.includes('tinhtrang') || k.includes('huhong') || k.includes('suachua') || k.includes('luuy') || k.includes('note')])).trim();
+        const rawPhoto = String(pickByRules(r, [k => k.includes('anh') || k.includes('hinh') || k.includes('photo') || k.includes('drive') || k.includes('file')])).trim();
+        const tsMs = ddParseFormTimestampMs(rawTime) || (idx + 1);
+
+        const np = normPlate(rawPlate);
+        let v = vehByNormPlate.get(np) || null;
+        if (!v && np.length >= 4) {
+          for (const [kPlate, vehObj] of vehByNormPlate.entries()) {
+            if (kPlate.endsWith(np) || np.endsWith(kPlate)) { v = vehObj; break; }
+          }
+        }
+
+        if (!v) {
+          unmatched.push({ rowNum: idx + 2, rawPlate: rawPlate || '(trống)', newMeter, rawDriver, rawNote });
+          return;
+        }
+
+        totalValidRows++;
+        const prev = latestByVehId.get(v.id);
+        if (!prev || tsMs >= prev.tsMs) {
+          latestByVehId.set(v.id, {
+            vehId: v.id,
+            v,
+            rawPlate,
+            rawDriver,
+            rawNote,
+            rawPhoto: rawPhoto.startsWith('http') ? rawPhoto : '',
+            rawTimeText: rawTime ? (typeof rawTime === 'number' ? formatDateDDMMYYYY(new Date(tsMs).toISOString().slice(0, 10)) : String(rawTime).trim()) : '',
+            tsMs,
+            submitCount: prev ? (prev.submitCount + 1) : 1,
+            newMeter
+          });
+        } else {
+          prev.submitCount += 1;
+        }
+      });
+
+      const items = Array.from(latestByVehId.values()).map((entry, idx) => {
+        const meta = window.getFleetVehicleTypeMeta(entry.v.type);
+        const curM = Number(entry.v.currentMeter || 0);
+        const diff = entry.newMeter - curM;
+        let status = 'ok';
+        if (entry.newMeter <= 0) status = 'zero';
+        else if (curM > 0 && entry.newMeter < curM) status = 'drop';
+        else if (curM > 0 && diff === 0) status = 'same';
+        else if (curM > 0 && diff > meta.maxJumpMeter) status = 'jump';
+
+        return {
+          idx,
+          ...entry,
+          curMeter: curM,
+          unit: entry.v.meterUnit || meta.meterUnit,
+          meta,
+          diff,
+          status,
+          checked: status === 'ok' || status === 'same'
+        };
+      }).sort((a, b) => {
+        const rank = { drop: 0, zero: 0, jump: 1, ok: 2, same: 3 };
+        return (rank[a.status] - rank[b.status]) || String(a.v.plateNumber).localeCompare(String(b.v.plateNumber), 'vi');
+      });
+
+      if (items.length === 0 && unmatched.length === 0) {
+        return alert('⚠️ Không tìm thấy cột "Biển số xe" và "Số KM / Giờ máy" trong file Excel này.');
+      }
+
+      window._fleetOdoImportPreview = { fileName: file.name, totalValidRows, items, unmatched };
+      window._fleetZaloOdoTab = 'import';
+      window.openFleetZaloOdoModal('import');
+      if (typeof playSystemSound === 'function') playSystemSound('success');
+    } catch (err) {
+      alert('⛔ Lỗi đọc file Excel: ' + err.message);
+    }
+  };
+  reader.readAsArrayBuffer(file);
+};
+
+window.onFleetOdoImportInlineEdit = function(idx, inputEl) {
+  window.formatFleetNumInput(inputEl);
+  const st = window._fleetOdoImportPreview;
+  const item = st?.items?.find(x => x.idx === idx);
+  if (!item) return;
+
+  const newVal = window.parseFleetNum(inputEl.value);
+  item.newMeter = newVal;
+  item.diff = newVal - item.curMeter;
+  if (newVal <= 0) item.status = 'zero';
+  else if (item.curMeter > 0 && newVal < item.curMeter) item.status = 'drop';
+  else if (item.curMeter > 0 && item.diff === 0) item.status = 'same';
+  else if (item.curMeter > 0 && item.diff > item.meta.maxJumpMeter) item.status = 'jump';
+  else item.status = 'ok';
+
+  item.checked = item.status === 'ok' || item.status === 'same';
+  const chk = document.getElementById(`fzImpChk_${idx}`);
+  if (chk) chk.checked = item.checked;
+  const badge = document.getElementById(`fzImpBadge_${idx}`);
+  if (badge) badge.outerHTML = window.buildFleetOdoImportStatusBadge(item);
+  window.updateFleetOdoImportSubmitBtn();
+};
+
+window.toggleFleetOdoImportItem = function(idx, checked) {
+  const item = window._fleetOdoImportPreview?.items?.find(x => x.idx === idx);
+  if (item) item.checked = Boolean(checked);
+  window.updateFleetOdoImportSubmitBtn();
+};
+
+window.buildFleetOdoImportStatusBadge = function(item) {
+  const map = {
+    ok:   { col: '#047857', bg: 'rgba(16,185,129,0.12)', txt: `+${item.diff.toLocaleString('en-US')} ${item.unit}` },
+    same: { col: '#0284C7', bg: 'rgba(2,132,199,0.10)',  txt: 'Chốt ngày (không đổi KM)' },
+    jump: { col: '#B45309', bg: 'rgba(217,119,6,0.14)',  txt: `Tăng cao +${item.diff.toLocaleString('en-US')} ${item.unit}` },
+    drop: { col: '#BE123C', bg: 'rgba(225,29,72,0.12)',  txt: `Tụt ${Math.abs(item.diff).toLocaleString('en-US')} ${item.unit} (Kiểm tra!)` },
+    zero: { col: '#BE123C', bg: 'rgba(225,29,72,0.12)',  txt: 'Số KM = 0' }
+  };
+  const m = map[item.status] || map.ok;
+  return `<span id="fzImpBadge_${item.idx}" style="background:${m.bg}; color:${m.col}; padding:2px 7px; border-radius:6px; font-size:11px; font-weight:900;">${window.escHtml(m.txt)}</span>`;
+};
+
+window.updateFleetOdoImportSubmitBtn = function() {
+  const btn = document.getElementById('btnExecFleetOdoImport');
+  if (!btn) return;
+  const cnt = (window._fleetOdoImportPreview?.items || []).filter(x => x.checked && x.newMeter > 0).length;
+  btn.disabled = cnt === 0;
+  btn.style.opacity = cnt > 0 ? '1' : '0.5';
+  btn.innerHTML = `<i class="fa-solid fa-check-double"></i> XÁC NHẬN CẬP NHẬT ${cnt} XE VÀO HỆ THỐNG`;
+};
+
+window.openQuickCheckFromOdoNote = function(vehId, newMeter, driverNote) {
+  closeDynamicModal();
+  openFleetCheckModal(vehId, null, 'Kiểm tra định kỳ');
+  setTimeout(() => {
+    const mInp = document.getElementById('fcMeter');
+    if (mInp && newMeter > 0) {
+      mInp.value = Number(newMeter).toLocaleString('en-US');
+      if (typeof window.updateFleetResetMaintPreview === 'function') window.updateFleetResetMaintPreview();
+    }
+    const nInp = document.getElementById('fcNotes');
+    if (nInp && driverNote) nInp.value = `[Tài xế báo khi chốt KM]: ${driverNote}`;
+  }, 80);
+};
+
+window.executeFleetOdoExcelImport = async function() {
+  const st = window._fleetOdoImportPreview;
+  if (!st) return;
+  const selected = (st.items || []).filter(x => x.checked && x.newMeter > 0);
+  if (selected.length === 0) return alert('Chưa có xe hợp lệ nào được tích chọn.');
+
+  const abnormal = selected.filter(x => x.status === 'drop' || x.status === 'jump');
+  if (abnormal.length > 0) {
+    const ok = await window.showCustomConfirm(
+      'Xác Nhận Dòng Bất Thường',
+      `Có ${abnormal.length} xe đang được tích chọn nhưng có chỉ số tụt hoặc tăng vọt:\n` +
+      abnormal.map(x => `• ${x.v.plateNumber}: ${x.curMeter.toLocaleString('en-US')} -> ${x.newMeter.toLocaleString('en-US')} ${x.unit}`).join('\n') +
+      `\n\nBạn chắc chắn số liệu đã kiểm tra đúng?`,
+      'fa-triangle-exclamation', 'Đúng, Cập nhật ngay', 'Quay lại xem'
+    );
+    if (!ok) return;
+  }
+
+  const btn = document.getElementById('btnExecFleetOdoImport');
+  if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Đang đồng bộ...'; }
+
+  try {
+    const actor = window.getFleetActorInfo();
+    const nowIso = new Date().toISOString();
+    const { todayStr } = window.getVnTodayAndMonth();
+
+    for (let i = 0; i < selected.length; i += 200) {
+      const chunk = selected.slice(i, i + 200);
+      const batch = writeBatch(db);
+      chunk.forEach(item => {
+        const v = item.v;
+        const isInit = Number(v.lastMaintMeter || 0) === 0;
+        const patch = {
+          currentMeter: item.newMeter,
+          lastManualMeter: item.newMeter,
+          lastMeterUpdatedDate: todayStr,
+          lastMeterUpdatedByCode: actor.code,
+          lastMeterUpdatedByName: actor.name,
+          updatedAt: nowIso
+        };
+        if (isInit) {
+          patch.lastMaintMeter = item.newMeter;
+          if (!v.lastMaintDate) patch.lastMaintDate = todayStr;
+        }
+        batch.update(doc(db, 'fleetVehicles', v.id), patch);
+
+        if (typeof window.appendFleetAuditToBatch === 'function' && actor.uid) {
+          const driverNotePart = item.rawNote ? ` | Ghi chú TX: ${item.rawNote}` : '';
+          window.appendFleetAuditToBatch(batch, {
+            action: 'UPDATE',
+            entityType: 'vehicle',
+            entityId: v.id,
+            entityTitle: `${v.plateNumber} — ${v.name || ''}`,
+            diff: [{
+              field: 'currentMeter',
+              label: 'Nạp Excel ODO từ Form',
+              before: `${item.curMeter.toLocaleString('en-US')} ${item.unit}`,
+              after: `${item.newMeter.toLocaleString('en-US')} ${item.unit}`
+            }],
+            reason: `Nạp từ file ${st.fileName}${item.rawDriver ? ` (TX: ${item.rawDriver})` : ''}${driverNotePart}`
+          });
+        }
+        Object.assign(v, patch);
+      });
+      await batch.commit();
+    }
+
+    const notedItems = selected.filter(x => x.rawNote);
+    window._fleetOdoImportPreview = null;
+    closeDynamicModal();
+    window.recalculateFleetAlertBadge();
+    window.renderFleetActiveSubTab();
+    if (typeof playSystemSound === 'function') playSystemSound('success');
+    const noteHint = notedItems.length > 0
+      ? `\nLưu ý: Có ${notedItems.length} xe kèm ghi chú của tài xế đã được lưu vào Nhật ký kiểm toán (Audit Log).`
+      : '';
+    alert(`✅ Đã cập nhật chỉ số KM/Giờ máy cho ${selected.length} xe thành công!${noteHint}`);
+  } catch (err) {
+    if (btn) { btn.disabled = false; window.updateFleetOdoImportSubmitBtn(); }
+    alert('⛔ Lỗi lưu cập nhật KM: ' + err.message);
+  }
+};
+
+// =========================================================================
+// GIAO DIỆN CHÍNH MODAL: NHẮC ZALO & NẠP EXCEL KM (3 TAB CON)
+// =========================================================================
+window.openFleetZaloOdoModal = function(tabName = null) {
+  if (tabName) window._fleetZaloOdoTab = tabName;
+  const tab = window._fleetZaloOdoTab || 'zalo';
+  const cfg = window.getFleetZaloOdoConfig();
+  const isHighLevel = window.isFleetHighLevel();
+  const mc = document.getElementById('dynamicModalContainer');
+  if (!mc) return;
+
+  const activeVehs = (window.fleetVehicles || []).filter(v => v && !v.isDeleted && v.status !== 'inactive');
+  const dueTotal = activeVehs.filter(v => {
+    const ev = window.evaluateVehicleAlerts(v);
+    return ev.alerts.some(a => a.kind === 'meter') || ev.isMissingInitialMeter;
+  }).length;
+
+  // Nếu lần đầu mở mà không có xe đến hạn -> tự chuyển bộ lọc sang 'all' cho tiện xem
+  if (tab === 'zalo' && window._fleetZaloOdoFilter === 'due' && dueTotal === 0 && !window._fleetZaloOdoUserPickedFilter) {
+    window._fleetZaloOdoFilter = 'all';
+  }
+
+  let bodyHtml = '';
+
+  if (tab === 'zalo') {
+    const units = window.getFleetUnitsList(false);
+    const list = window.getFilteredFleetZaloOdoVehicles();
+    const fMode = window._fleetZaloOdoFilter || 'all';
+    const fUnit = window._fleetZaloOdoUnit || 'all';
+
+    bodyHtml = `
+      ${!cfg.formUrl ? `
+        <div style="background:rgba(217,119,6,0.09); border:1px dashed #D97706; border-radius:10px; padding:8px 10px; margin-bottom:9px; font-size:12px; color:#B45309; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+          <span>Chưa gắn link Google Form — tin nhắn đang dùng mẫu trả lời trực tiếp trên Zalo.</span>
+          ${isHighLevel ? `<button type="button" class="sales-ghost-btn" onclick="openFleetZaloOdoModal('settings')" style="padding:3px 9px; font-size:11.5px; color:#B45309; border-color:#D97706; font-weight:800;">Cài đặt Link Form →</button>` : ''}
+        </div>
+      ` : ''}
+
+      <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:7px;">
+        <input type="text" id="fzZaloSearchInp" value="${window.escHtml(window._fleetZaloOdoSearch || '')}" oninput="window._fleetZaloOdoSearch=this.value; renderFleetZaloOdoListOnly();" placeholder="🔍 Tìm biển số, tên xe, tài xế..." autocomplete="off" style="flex:1 1 180px; margin:0; padding:8px 10px; height:35px; font-size:13.5px; border-radius:8px;">
+        ${units.length > 0 ? `
+          <select onchange="window._fleetZaloOdoUnit=this.value; openFleetZaloOdoModal('zalo');" style="width:auto; min-width:128px; margin:0; padding:0 8px; height:35px; font-size:12px; font-weight:800; border-radius:8px; color:var(--primary);">
+            <option value="all" ${fUnit==='all'?'selected':''}>Đơn vị: Tất cả</option>
+            ${units.map(u => `<option value="${window.escHtml(u)}" ${fUnit===u?'selected':''}>${window.escHtml(u)}</option>`).join('')}
+          </select>
+        ` : ''}
+        <button type="button" class="btn btn-blue btn-sm" onclick="copyFleetZaloGroupRemind()" style="height:35px; padding:0 11px; font-weight:800;">
+          <i class="fa-regular fa-copy"></i> Copy nhắc Nhóm (${list.length})
+        </button>
+      </div>
+
+      <div class="fleet-chip-row" style="margin-bottom:9px;">
+        <button type="button" class="fleet-chip ${fMode==='due'?'active':''}" onclick="window._fleetZaloOdoUserPickedFilter=true; window._fleetZaloOdoFilter='due'; openFleetZaloOdoModal('zalo');">Đến hạn (${dueTotal})</button>
+        <button type="button" class="fleet-chip ${fMode==='all'?'active':''}" onclick="window._fleetZaloOdoUserPickedFilter=true; window._fleetZaloOdoFilter='all'; openFleetZaloOdoModal('zalo');">Tất cả (${activeVehs.length})</button>
+        <button type="button" class="fleet-chip ${fMode==='truck'?'active':''}" data-kind="truck" onclick="window._fleetZaloOdoUserPickedFilter=true; window._fleetZaloOdoFilter='truck'; openFleetZaloOdoModal('zalo');">Xe Tải</button>
+        <button type="button" class="fleet-chip ${fMode==='car'?'active':''}" data-kind="car" onclick="window._fleetZaloOdoUserPickedFilter=true; window._fleetZaloOdoFilter='car'; openFleetZaloOdoModal('zalo');">Ô tô con</button>
+        <button type="button" class="fleet-chip ${fMode==='forklift'?'active':''}" data-kind="forklift" onclick="window._fleetZaloOdoUserPickedFilter=true; window._fleetZaloOdoFilter='forklift'; openFleetZaloOdoModal('zalo');">Xe Nâng</button>
+      </div>
+
+      <div id="fzZaloListHost" style="display:flex; flex-direction:column; gap:7px;"></div>
+    `;
+  } else if (tab === 'import') {
+    const prev = window._fleetOdoImportPreview;
+    const okCnt = prev ? prev.items.filter(x => x.status === 'ok' || x.status === 'same').length : 0;
+    const warnCnt = prev ? prev.items.filter(x => x.status === 'jump' || x.status === 'drop' || x.status === 'zero').length : 0;
+
+    bodyHtml = `
+      <div style="background:rgba(37,99,235,0.06); border:1px dashed rgba(37,99,235,0.35); border-radius:12px; padding:11px 12px; margin-bottom:10px;">
+        <div style="font-size:12.5px; color:var(--text-main); line-height:1.5;">
+          Mở trang câu trả lời Google Form → xuất/tải <b>.xlsx</b> hoặc <b>.csv</b> → chọn file ở đây. App tự khớp biển số, lấy lần nộp mới nhất và khoanh đỏ nếu tài xế gõ tụt KM.
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:9px;">
+          <label class="btn btn-blue btn-sm" style="cursor:pointer; margin:0; padding:8px 13px; font-weight:900;">
+            <i class="fa-solid fa-file-arrow-up"></i> Chọn File Excel / CSV từ Form
+            <input type="file" accept=".xlsx,.xls,.csv" style="display:none;" onchange="handleFleetOdoExcelImportFile(event)">
+          </label>
+          <button type="button" class="sales-ghost-btn" onclick="downloadFleetOdoImportTemplate()" style="color:#059669; border-color:rgba(5,150,105,0.35); font-weight:800;">
+            <i class="fa-solid fa-file-excel"></i> Tải file mẫu
+          </button>
+        </div>
+      </div>
+
+      ${prev ? `
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:8px; font-size:12px; font-weight:800;">
+          <span>Tệp: <b style="color:var(--primary);">${window.escHtml(prev.fileName)}</b> • Khớp <b>${prev.items.length} xe</b></span>
+          <span><span style="color:#059669;">Hợp lệ: ${okCnt}</span> • <span style="color:#E11D48;">Cần soi: ${warnCnt}</span>${prev.unmatched.length ? ` • <span style="color:var(--text-muted);">Sai biển: ${prev.unmatched.length}</span>` : ''}</span>
+        </div>
+
+        ${prev.unmatched.length > 0 ? `
+          <div style="background:rgba(225,29,72,0.07); border:1px dashed rgba(225,29,72,0.35); border-radius:9px; padding:8px 10px; margin-bottom:8px; font-size:11.5px; color:#BE123C;">
+            <b>Không tìm thấy biển số trong đội xe (${prev.unmatched.length} dòng):</b>
+            ${prev.unmatched.map(u => `Dòng ${u.rowNum}: <b>${window.escHtml(u.rawPlate)}</b> (${u.newMeter.toLocaleString('en-US')})`).join(' • ')}
+          </div>
+        ` : ''}
+
+        <div style="display:flex; flex-direction:column; gap:7px; margin-bottom:12px;">
+          ${prev.items.map(item => {
+            const v = item.v;
+            const borderCol = (item.status === 'drop' || item.status === 'zero') ? '#E11D48' : (item.status === 'jump' ? '#D97706' : '#10B981');
+            const safeVid = window.escJsStr(v.id);
+            const safeNote = window.escJsStr(item.rawNote || '');
+            return `
+              <div style="background:var(--card-bg); border:1px solid var(--card-border); border-left:4px solid ${borderCol}; border-radius:10px; padding:9px 11px; display:flex; flex-direction:column; gap:6px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <label style="display:flex; align-items:center; gap:7px; cursor:pointer; min-width:0; flex:1;">
+                    <input type="checkbox" id="fzImpChk_${item.idx}" ${item.checked ? 'checked' : ''} onchange="toggleFleetOdoImportItem(${item.idx}, this.checked)" style="width:18px; height:18px; margin:0; -webkit-appearance:checkbox; appearance:auto; flex-shrink:0;">
+                    <div style="min-width:0;">
+                      <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+                        <b style="font-size:13.5px;">${window.escHtml(v.plateNumber)}</b>
+                        <span style="font-size:11.5px; color:var(--text-muted);">${window.escHtml(v.name || '')}</span>
+                        ${item.submitCount > 1 ? `<span style="font-size:10.5px; color:#6D28D9; font-weight:800;">(lấy mới nhất/${item.submitCount})</span>` : ''}
+                      </div>
+                      <div style="font-size:11.5px; color:var(--text-muted);">
+                        Đang lưu: <b>${item.curMeter.toLocaleString('en-US')} ${item.unit}</b>${item.rawTimeText ? ` • Nộp: ${window.escHtml(item.rawTimeText)}` : ''}
+                      </div>
+                    </div>
+                  </label>
+                  <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
+                    <input type="text" inputmode="numeric" value="${item.newMeter > 0 ? item.newMeter.toLocaleString('en-US') : ''}" oninput="onFleetOdoImportInlineEdit(${item.idx}, this)" style="width:112px; margin:0; padding:6px 8px; font-size:14px; font-weight:900; text-align:right; color:var(--primary);" title="Có thể sửa nhanh nếu tài xế gõ thiếu số 0">
+                    <span style="font-size:11.5px; font-weight:800; color:var(--text-muted);">${item.unit}</span>
+                  </div>
+                </div>
+
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
+                  ${window.buildFleetOdoImportStatusBadge(item)}
+                  <div style="display:flex; gap:6px; align-items:center;">
+                    ${item.rawPhoto ? `<a href="${window.escHtml(item.rawPhoto)}" target="_blank" class="sales-ghost-btn" style="padding:3px 8px; font-size:11px; color:#0284C7;"><i class="fa-regular fa-image"></i> Ảnh ODO</a>` : ''}
+                    ${item.rawNote ? `<button type="button" class="sales-ghost-btn" onclick="openQuickCheckFromOdoNote('${safeVid}', ${item.newMeter}, '${safeNote}')" style="padding:3px 8px; font-size:11px; color:#B45309; border-color:rgba(217,119,6,0.35);"><i class="fa-solid fa-wrench"></i> Lập phiếu sửa</button>` : ''}
+                  </div>
+                </div>
+
+                ${item.rawNote ? `
+                  <div style="background:rgba(217,119,6,0.09); border:1px dashed rgba(217,119,6,0.45); border-radius:8px; padding:6px 9px; font-size:12px; color:#B45309; font-weight:800;">
+                    Ghi chú tài xế: "${window.escHtml(item.rawNote)}"
+                  </div>
+                ` : ''}
+              </div>
+            `;
+          }).join('')}
+        </div>
+
+        <button type="button" id="btnExecFleetOdoImport" class="btn btn-green" onclick="executeFleetOdoExcelImport()" style="width:100%; justify-content:center; padding:13px; font-size:14px; font-weight:900; border-radius:11px;"></button>
+      ` : `
+        <div style="text-align:center; padding:34px 16px; color:var(--text-muted); font-size:13px; font-weight:700;">
+          Chưa chọn tệp Excel nào. Bấm nút xanh phía trên để nạp bảng phản hồi từ Google Form.
+        </div>
+      `}
+    `;
+  } else {
+    bodyHtml = `
+      <form onsubmit="saveFleetZaloOdoConfig(event)" style="display:flex; flex-direction:column; gap:10px;">
+        <div style="background:rgba(2,132,199,0.06); border:1px dashed rgba(2,132,199,0.35); border-radius:10px; padding:10px; font-size:12px; color:var(--text-main); line-height:1.55;">
+          <b>Mẹo tạo Google Form chuẩn (2 phút):</b><br>
+          1. Tạo 4 câu hỏi: <b>Biển số xe</b>, <b>Tài xế</b>, <b>Số KM / Giờ máy hiện tại</b> (chọn xác thực Là Số), <b>Ghi chú tình trạng xe</b> (+ tùy chọn Tải tệp Ảnh đồng hồ).<br>
+          2. Muốn app tự điền sẵn Biển số khi gửi Zalo: trong Google Form bấm <b>⋮ → Nhận đường liên kết đã điền sẵn</b>, gõ thử chữ <code>93H-075.78</code> vào ô Biển số, <code>TenTaiXe</code> vào ô Tài xế → bấm <b>Nhận đường liên kết</b> rồi dán vào ô bên dưới.
+        </div>
+
+        <div style="background:var(--bg-dark); border:1px solid var(--card-border); border-radius:10px; padding:9px;">
+          <label style="font-size:11.5px; font-weight:800; color:#0284C7;">Tách tự động từ Link điền sẵn (Pre-fill URL — tùy chọn)</label>
+          <div style="display:flex; gap:6px; margin-top:4px;">
+            <input type="text" id="fzPrefillPasteInp" placeholder="Dán link Get pre-filled link từ Google Form..." style="margin:0; padding:8px; font-size:12.5px; flex:1;">
+            <button type="button" class="btn btn-blue btn-sm" onclick="parseGooglePrefillLinkToInputs()" style="font-weight:800;">Tách tự động</button>
+          </div>
+        </div>
+
+        <div>
+          <label style="font-size:11.5px; font-weight:800; color:var(--text-muted);">Link Google Form chính</label>
+          <input type="url" id="fzFormUrl" value="${window.escHtml(cfg.formUrl || '')}" placeholder="https://docs.google.com/forms/d/e/.../viewform" style="margin:4px 0 0; padding:9px; font-size:13px; font-weight:700;">
+        </div>
+
+        <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:6px;">
+          <div>
+            <label style="font-size:10.5px; font-weight:800; color:var(--text-muted);">Entry Biển số</label>
+            <input type="text" id="fzPlateEntry" value="${window.escHtml(cfg.plateEntry || '')}" placeholder="entry.12345" style="margin:3px 0 0; padding:7px; font-size:12px;">
+          </div>
+          <div>
+            <label style="font-size:10.5px; font-weight:800; color:var(--text-muted);">Entry Tài xế</label>
+            <input type="text" id="fzDriverEntry" value="${window.escHtml(cfg.driverEntry || '')}" placeholder="entry.67890" style="margin:3px 0 0; padding:7px; font-size:12px;">
+          </div>
+          <div>
+            <label style="font-size:10.5px; font-weight:800; color:var(--text-muted);">Entry KM cũ (tùy chọn)</label>
+            <input type="text" id="fzNoteEntry" value="${window.escHtml(cfg.noteEntry || '')}" placeholder="entry.11111" style="margin:3px 0 0; padding:7px; font-size:12px;">
+          </div>
+        </div>
+
+        <div>
+          <label style="font-size:11.5px; font-weight:800; color:var(--text-muted);">Dòng nhắc nhở tài xế (luôn đính kèm tin Zalo)</label>
+          <textarea id="fzReminderNote" rows="3" style="margin:4px 0 0; padding:9px; font-size:13px;">${window.escHtml(cfg.reminderNote || '')}</textarea>
+        </div>
+
+        <button type="submit" id="btnSaveFzConfig" class="btn btn-green" style="width:100%; justify-content:center; padding:12px; font-size:14px; font-weight:900; border-radius:10px;">
+          <i class="fa-solid fa-floppy-disk"></i> Lưu Cấu Hình Đồng Bộ Đám Mây
+        </button>
+      </form>
+    `;
+  }
+
+  mc.innerHTML = `
+    <div class="modal" style="display:flex; z-index:999999;" onclick="if(event.target===this) closeDynamicModal()">
+      <div class="modal-content fullscreen-modal" style="max-width:650px; padding:16px !important;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; border-bottom:1px solid var(--card-border); padding-bottom:10px; flex-shrink:0;">
+          <div>
+            <h3 style="font-size:16px; font-weight:900; color:#0068FF; margin:0;"><i class="fa-solid fa-paper-plane"></i> Nhắc Zalo &amp; Nạp Excel KM</h3>
+            <div style="font-size:11.5px; color:var(--text-muted); font-weight:700; margin-top:2px;">Gửi link Google Form qua Zalo → Tải Excel về duyệt &amp; cập nhật hàng loạt</div>
+          </div>
+          <button type="button" class="sales-ghost-btn" onclick="closeDynamicModal()">✖ Đóng</button>
+        </div>
+
+        <div class="sales-seg-track" style="margin-bottom:10px; flex-shrink:0;">
+          <button type="button" class="sales-seg-btn ${tab==='zalo'?'active':''}" onclick="openFleetZaloOdoModal('zalo')">1. Gửi Zalo (${dueTotal})</button>
+          <button type="button" class="sales-seg-btn ${tab==='import'?'active':''}" onclick="openFleetZaloOdoModal('import')">2. Nạp Excel${window._fleetOdoImportPreview ? ` (${window._fleetOdoImportPreview.items.length})` : ''}</button>
+          ${isHighLevel ? `<button type="button" class="sales-seg-btn ${tab==='settings'?'active':''}" onclick="openFleetZaloOdoModal('settings')">3. Cài đặt Form</button>` : ''}
+        </div>
+
+        <div style="flex:1; overflow-y:auto; padding-right:2px;">
+          ${bodyHtml}
+        </div>
+      </div>
+    </div>
+  `;
+  mc.classList.remove('hidden');
+
+  if (tab === 'zalo') window.renderFleetZaloOdoListOnly();
+  if (tab === 'import' && window._fleetOdoImportPreview) window.updateFleetOdoImportSubmitBtn();
+};
+
+window.renderFleetZaloOdoListOnly = function() {
+  const host = document.getElementById('fzZaloListHost');
+  if (!host) return;
+  const list = window.getFilteredFleetZaloOdoVehicles();
+  if (list.length === 0) {
+    host.innerHTML = `<div style="text-align:center; padding:32px; color:var(--text-muted); font-size:13px; font-weight:700;">Không có xe nào trong mục lọc này.</div>`;
+    return;
+  }
+
+  host.innerHTML = list.map(({ v, ev, drv, meterAlert, isDanger }) => {
+    const safeId = window.escJsStr(v.id);
+    const curM = Number(v.currentMeter || 0);
+    const phone = String(drv?.phone || '').replace(/[^0-9]/g, '');
+    const statusHtml = meterAlert
+      ? `<span style="background:${isDanger ? 'rgba(225,29,72,0.12)' : 'rgba(217,119,6,0.14)'}; color:${isDanger ? '#BE123C' : '#B45309'}; padding:1px 7px; border-radius:5px; font-size:10.5px; font-weight:800;">${window.escHtml(meterAlert.text)}</span>`
+      : (ev.isMissingInitialMeter
+        ? `<span style="background:rgba(2,132,199,0.1); color:#0369A1; padding:1px 7px; border-radius:5px; font-size:10.5px; font-weight:800;">Chưa khởi tạo KM</span>`
+        : `<span style="color:#047857; font-size:10.5px; font-weight:700;">Chưa đến hạn${ev.nextMeterDueDate ? ` (${formatDateDDMMYYYY(ev.nextMeterDueDate)})` : ''}</span>`);
+
+    return `
+      <div style="background:var(--card-bg); border:1px solid var(--card-border); border-left:3.5px solid ${isDanger ? '#E11D48' : (meterAlert ? '#D97706' : '#CBD5E1')}; border-radius:10px; padding:9px 11px; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+        <div style="flex:1; min-width:180px;">
+          <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+            <span style="background:${ev.meta.bg}; color:${ev.meta.color}; padding:1px 6px; border-radius:5px; font-size:10px; font-weight:900;">${ev.meta.shortLabel}</span>
+            ${window.getFleetUnitBadgeHtml(v.unitName)}
+            <b style="font-size:13.5px;">${window.escHtml(v.plateNumber)}</b>
+            <span style="font-size:11.5px; color:var(--text-muted);">${window.escHtml(v.name || '')}</span>
+          </div>
+          <div style="font-size:11.5px; color:var(--text-muted); margin-top:2px;">
+            TX: <b style="color:var(--text-main);">${window.escHtml(v.driverName || 'Chưa gán')}</b>${phone ? ` (${phone})` : ''} • Hiện tại: <b style="color:var(--primary);">${curM.toLocaleString('en-US')} ${ev.unit}</b>
+          </div>
+          <div style="margin-top:3px;">${statusHtml}</div>
+        </div>
+        <div style="display:flex; gap:5px; flex-shrink:0;">
+          <button type="button" class="btn btn-blue btn-sm" onclick="sendFleetZaloRemindSingle('${safeId}', true)" style="padding:6px 10px; font-weight:800; background:#0068FF;">
+            Gửi Zalo
+          </button>
+          <button type="button" class="sales-ghost-btn" onclick="sendFleetZaloRemindSingle('${safeId}', false)" style="padding:6px 8px;" title="Chỉ copy tin nhắn">
+            <i class="fa-regular fa-copy"></i>
+          </button>
+        </div>
+      </div>
+    `;
+  }).join('');
+};
 const FLEET_TECH_LOG_TYPES = [
   'Kiểm tra định kỳ',
   'Châm nước cất / Kiểm tra bình',
