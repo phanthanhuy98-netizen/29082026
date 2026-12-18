@@ -27631,7 +27631,16 @@ window.ddConfirmPickProductOverlay = function(prodCode) {
 // =========================================================================
 // PHẦN 1: CAMERA KHO HỢP NHẤT (MÃ VẠCH TỰ ĐỘNG + CHỤP AI CHỦ ĐỘNG + FLASH)
 // =========================================================================
-function ddCaptureActiveVideoBase64(maxSide = 960, quality = 0.74) {
+function ddExportCanvasOptimal(canvas, quality = 0.70) {
+  let out = '';
+  try { out = canvas.toDataURL('image/webp', quality); } catch (_) {}
+  if (!out || !out.startsWith('data:image/webp')) {
+    out = canvas.toDataURL('image/jpeg', quality);
+  }
+  return out;
+}
+
+function ddCaptureActiveVideoBase64(maxSide = 768, quality = 0.68) {
   const videoEl = document.querySelector('#ddQrReaderBox video');
   if (!videoEl || videoEl.readyState < 2 || !videoEl.videoWidth) return '';
   let w = videoEl.videoWidth, h = videoEl.videoHeight;
@@ -27643,7 +27652,7 @@ function ddCaptureActiveVideoBase64(maxSide = 960, quality = 0.74) {
   canvas.width = Math.max(1, w);
   canvas.height = Math.max(1, h);
   canvas.getContext('2d').drawImage(videoEl, 0, 0, canvas.width, canvas.height);
-  return canvas.toDataURL('image/jpeg', quality);
+  return ddExportCanvasOptimal(canvas, quality);
 }
 
 window.ddToggleScannerTorch = async function() {
@@ -27670,7 +27679,7 @@ window.ddToggleScannerTorch = async function() {
 
 window.ddCaptureLiveFrameForAi = function() {
   if (_ddAiBusy) return;
-  const shot = ddCaptureActiveVideoBase64(960, 0.74);
+  const shot = ddCaptureActiveVideoBase64(768, 0.68);
   if (!shot) {
     document.getElementById('ddWhPhotoScanInput')?.click();
     return;
@@ -28135,8 +28144,8 @@ function ddReadRawFileAsDataUrl(file, forcedMime) {
   });
 }
 
-// Giải mã ảnh 1 lần duy nhất (chống tràn RAM điện thoại) + tự động gửi thẳng ảnh .HEIC/.HEIF cho Gemini
-function ddPrepareImageUrlsForAi(file, aiMaxSide = 1500, aiQuality = 0.80, previewMaxSide = 0) {
+// Giải mã ảnh siêu tốc bằng createImageBitmap + xuất WebP (fallback JPEG & HEIC tự động)
+function ddPrepareImageUrlsForAi(file, aiMaxSide = 1200, aiQuality = 0.70, previewMaxSide = 0) {
   return new Promise((resolve, reject) => {
     if (!file) return reject(new Error('Chưa có tệp ảnh.'));
     const detectedMime = ddDetectImageMime(file);
@@ -28170,7 +28179,7 @@ function ddPrepareImageUrlsForAi(file, aiMaxSide = 1500, aiQuality = 0.80, previ
       ctx1.fillStyle = '#FFFFFF';
       ctx1.fillRect(0, 0, c1.width, c1.height);
       ctx1.drawImage(src, 0, 0, c1.width, c1.height);
-      const aiUrl = c1.toDataURL('image/jpeg', aiQuality);
+      const aiUrl = ddExportCanvasOptimal(c1, aiQuality);
 
       let previewUrl = '';
       if (previewMaxSide > 0) {
@@ -28183,28 +28192,45 @@ function ddPrepareImageUrlsForAi(file, aiMaxSide = 1500, aiQuality = 0.80, previ
         c2.width = Math.max(1, pw);
         c2.height = Math.max(1, ph);
         c2.getContext('2d').drawImage(c1, 0, 0, c2.width, c2.height);
-        previewUrl = c2.toDataURL('image/jpeg', 0.55);
+        previewUrl = ddExportCanvasOptimal(c2, 0.52);
       }
       return { aiUrl, previewUrl };
     };
 
-    const objUrl = URL.createObjectURL(file);
-    const img = new Image();
-    img.onload = () => {
-      try {
-        const out = drawToCanvas(img, img.naturalWidth || img.width, img.naturalHeight || img.height);
-        URL.revokeObjectURL(objUrl);
-        resolve(out);
-      } catch (_) {
+    const runImgFallback = () => {
+      const objUrl = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const out = drawToCanvas(img, img.naturalWidth || img.width, img.naturalHeight || img.height);
+          URL.revokeObjectURL(objUrl);
+          resolve(out);
+        } catch (_) {
+          URL.revokeObjectURL(objUrl);
+          fallbackSendDirect();
+        }
+      };
+      img.onerror = () => {
         URL.revokeObjectURL(objUrl);
         fallbackSendDirect();
-      }
+      };
+      img.src = objUrl;
     };
-    img.onerror = () => {
-      URL.revokeObjectURL(objUrl);
-      fallbackSendDirect();
-    };
-    img.src = objUrl;
+
+    if (typeof createImageBitmap === 'function' && detectedMime !== 'image/heic' && detectedMime !== 'image/heif') {
+      createImageBitmap(file).then(bmp => {
+        try {
+          const out = drawToCanvas(bmp, bmp.width, bmp.height);
+          if (typeof bmp.close === 'function') bmp.close();
+          resolve(out);
+        } catch (_) {
+          if (typeof bmp.close === 'function') bmp.close();
+          runImgFallback();
+        }
+      }).catch(() => runImgFallback());
+    } else {
+      runImgFallback();
+    }
   });
 }
 
@@ -28302,7 +28328,7 @@ function ddScoreProductsByAi(ai) {
 }
 
 async function ddRunProductPhotoAiScan(file) {
-  const dataUrl = await ddCompressTempImageForAi(file, 1000, 0.72);
+  const dataUrl = await ddCompressTempImageForAi(file, 768, 0.68);
   await ddProcessProductAiBase64(dataUrl);
 }
 
@@ -29149,7 +29175,7 @@ async function ddProcessInvoiceImageBatch(fileList, appendMode = false) {
     while (nextIdx < total) {
       const cur = nextIdx++;
       try {
-        const { aiUrl, previewUrl } = await ddPrepareImageUrlsForAi(files[cur], 1280, 0.72, 640);
+        const { aiUrl, previewUrl } = await ddPrepareImageUrlsForAi(files[cur], 1200, 0.70, 560);
         const ai = await ddCallAiScanEndpoint('invoice', aiUrl);
         results[cur] = {
           ok: true,
