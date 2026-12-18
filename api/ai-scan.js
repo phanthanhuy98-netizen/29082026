@@ -391,12 +391,14 @@ module.exports = async function handler(req, res) {
     const schema = mode === 'product' ? PRODUCT_SCHEMA : INVOICE_SCHEMA;
     const maxTokens = mode === 'product' ? 1024 : 8192;
 
-    // Gọi thẳng model nhanh nhất, không bị trễ bởi biến GEMINI_MODEL cũ
-    const modelsToTry = [
+   const envModel = String(process.env.GEMINI_MODEL || '').trim();
+    const modelsToTry = Array.from(new Set([
+      ...(envModel ? [envModel] : []),
       'gemini-3.5-flash-lite',
       'gemini-3.1-flash-lite',
-      'gemini-3.6-flash'
-    ];
+      'gemini-2.5-flash-lite',
+      'gemini-2.5-flash'
+    ]));
 
     let parsed = null;
     let lastErr = null;
