@@ -23132,7 +23132,7 @@ window.saveFleetCheckLog = async function(e, vehicleId, editLogId = '') {
 
   let auditDiff = [], auditReason = '';
   if (isEdit && oldLog) {
-    auditDiff = window.computeFleetAuditDiff(oldLog, logPayload, ['logType','checkDate','meterReading','cost','vendorName','paymentMethod','hasVatInvoice','notes']);
+    auditDiff = window.computeFleetAuditDiff(oldLog, logPayload, ['logType','checkDate','meterReading','cost','vendorName','paymentMethod','hasVatInvoice','warrantyUntilDate','warrantyUntilMeter','notes']);
     auditReason = await window.promptFleetAuditReason({
       title: `Xác Nhận Sửa Phiếu [${v.plateNumber}]`,
       message: auditDiff.length > 0
@@ -24225,7 +24225,7 @@ window.saveFleetFuelLog = async function(e, editLogId = '') {
       if (!okGap) return;
     }
 
-    if (linkInfo.nextMonthLog && Number(linkInfo.nextMonthLog.fuelStartMeter || 0) !== meterReading) {
+    if (window.isFleetHighLevel() && linkInfo.nextMonthLog && Number(linkInfo.nextMonthLog.fuelStartMeter || 0) !== meterReading) {
       const nextEnd = Number(linkInfo.nextMonthLog.meterReading || 0);
       if (nextEnd > meterReading) {
         const nextYm = String(linkInfo.nextMonthLog.checkDate || '').slice(0, 7);
@@ -25173,13 +25173,14 @@ const FLEET_AUDIT_LABELS = {
   fineStatus: 'Trạng thái phạt', finePayer: 'Bên chịu phạt', responsibleDriverName: 'TX vi phạm',
   fineLocation: 'Địa điểm vi phạm', fineDecisionNo: 'Số QĐ phạt',
   vendorName: 'Gara / Nhà cung cấp', paymentMethod: 'Hình thức thanh toán', hasVatInvoice: 'Hóa đơn VAT',
+  warrantyUntilDate: 'Bảo hành đến ngày', warrantyUntilMeter: 'Bảo hành đến mốc ODO/Giờ',
   approvalStatus: 'Trạng thái duyệt', notes: 'Ghi chú', _photoCount: 'Số ảnh đính kèm'
 };
 
 window.fmtFleetAuditVal = function(key, val) {
   if (val === undefined || val === null || val === '') return '(trống)';
   if (typeof val === 'boolean') return val ? 'Có' : 'Không';
-  if (['cost', 'currentMeter', 'lastMaintMeter', 'maintIntervalMeter', 'meterReading', 'fuelUnitPrice', 'fuelStartMeter'].includes(key)) {
+  if (['cost', 'currentMeter', 'lastMaintMeter', 'maintIntervalMeter', 'meterReading', 'fuelUnitPrice', 'fuelStartMeter', 'warrantyUntilMeter'].includes(key)) {
     return Number(val || 0).toLocaleString('en-US');
   }
   if (typeof val === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(val)) return formatDateDDMMYYYY(val);
@@ -25924,16 +25925,16 @@ window.copyFleetDailyZaloBrief = async function() {
 
   const dangers = notifs.filter(n => n.level === 'danger');
   const warns = notifs.filter(n => n.level === 'warning');
-  const lines = [`📢 NHẮC VIỆC ĐỘI XE NGÀY ${todayVn} (${notifs.length} mục)`];
+  const lines = [`=== NHẮC VIỆC ĐỘI XE NGÀY ${todayVn} (${notifs.length} mục) ===`];
 
   if (dangers.length > 0) {
-    lines.push(`\n🔴 KHẨN CẤP / QUÁ HẠN (${dangers.length}):`);
+    lines.push(`\n[KHẨN CẤP / QUÁ HẠN] (${dangers.length}):`);
     dangers.forEach((n, i) => {
       lines.push(`${i + 1}. ${n.title} (${n.subtitle}) -> ${n.message}`);
     });
   }
   if (warns.length > 0) {
-    lines.push(`\n🟡 SẮP ĐẾN HẠN (${warns.length}):`);
+    lines.push(`\n[SẮP ĐẾN HẠN] (${warns.length}):`);
     warns.forEach((n, i) => {
       lines.push(`${i + 1}. ${n.title} (${n.subtitle}) -> ${n.message}`);
     });
@@ -25944,7 +25945,7 @@ window.copyFleetDailyZaloBrief = async function() {
   try {
     await navigator.clipboard.writeText(text);
     if (typeof playSystemSound === 'function') playSystemSound('success');
-    showToast(`Đã sao chép bản tin nhắc việc (${notifs.length} mục) — dán thẳng vào nhóm Zalo!`, 'success', 3000);
+    showToast(`Đã sao chép bản tin nhắc việc (${notifs.length} mục) — dán chuẩn cả Zalo & Excel!`, 'success', 3000);
   } catch (_) {
     const mc = document.getElementById('dynamicModalContainer');
     if (mc) {
@@ -25952,7 +25953,7 @@ window.copyFleetDailyZaloBrief = async function() {
         <div class="modal" style="display:flex; z-index:999999;" onclick="if(event.target===this) closeDynamicModal()">
           <div class="modal-content" style="max-width:480px; padding:18px; border-radius:16px;">
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-              <h3 style="margin:0; font-size:15px; font-weight:900; color:#0068FF;">Bản Tin Nhắc Việc Zalo</h3>
+              <h3 style="margin:0; font-size:15px; font-weight:900; color:#0068FF;">Bản Tin Nhắc Việc Đội Xe</h3>
               <button type="button" class="sales-ghost-btn" onclick="closeDynamicModal()">✖</button>
             </div>
             <textarea rows="10" readonly onclick="this.select()" style="margin:0; padding:10px; font-size:13px;">${window.escHtml(text)}</textarea>
@@ -26115,9 +26116,12 @@ window.exportFleetExcel = async function(selectedMonth = null) {
 
   try {
     if (targetMonth && /^\d{4}-\d{2}$/.test(targetMonth)) {
-      await window.ensureFleetMonthLoaded(targetMonth);
+      const prevMonth = window.getFleetMonthOffset(targetMonth, -1);
+      await Promise.all([
+        window.ensureFleetMonthLoaded(targetMonth),
+        prevMonth ? window.ensureFleetMonthLoaded(prevMonth) : Promise.resolve()
+      ]);
     }
-
     const activeVehIdSet = new Set((window.fleetVehicles || []).map(v => v.id));
     const scopeLabel = `Tháng ${targetMonth.slice(5, 7)}/${targetMonth.slice(0, 4)}`;
 
@@ -27896,6 +27900,11 @@ async function ddHandleBarcodePhotoFile(ev) {
     ddStartBarcodeScanner('pick');
     return;
   }
+  if (_ddScanMode === 'count') {
+    alert('⚠️ Không đọc rõ mã vạch trên ảnh. Hãy chụp gần hơn hoặc gõ dãy số để kiểm kho.');
+    ddStartBarcodeScanner('count');
+    return;
+  }
   ddRunProductPhotoAiScan(file);
 }
 
@@ -28069,7 +28078,11 @@ window.ddResumePickCameraHud = function() {
 window.ddBindBarcodeDuringPick = async function(barcode) {
   await window.ddStopAllScanners();
   window.ddOpenProductPickerOverlay('Gắn mã [' + barcode + '] cho sản phẩm', '', async (p) => {
-    await ddSaveLearnedMeta(p.code, { barcode });
+    const savedOk = await ddSaveLearnedMeta(p.code, { barcode });
+    if (!savedOk) {
+      await window.ddStartBarcodeScanner('pick');
+      return;
+    }
     const res = ddCheckScannedProductAgainstPicking(p, true);
     await window.ddStartBarcodeScanner('pick');
     const hud = document.getElementById('ddPickScanHud');
@@ -28623,6 +28636,10 @@ function ddMergeDuplicatePickingItems(items) {
       ? Math.round((c * ps + o) * 100) / 100
       : Math.round((Number(dst.qty || 0) + Number(it.qty || 0)) * 100) / 100;
     dst.mergedCount = (Number(dst.mergedCount || 1)) + (Number(it.mergedCount || 1));
+    if (dst.status === 'done' && it.status !== 'done') {
+      dst.status = 'pending';
+      dst.note = (dst.note ? dst.note + ' | ' : '') + 'Vừa cộng thêm số lượng từ trang mới';
+    }
     if (it.note && (!dst.note || !dst.note.includes(it.note))) {
       dst.note = dst.note ? (dst.note + ' | ' + it.note) : it.note;
     }
@@ -30370,8 +30387,10 @@ window.ddOpenStockCountEntryForm = function(prodObj) {
       const cIn = Math.max(0, Number(form.cartons.value) || 0);
       const oIn = Math.max(0, Number(form.oddQty.value) || 0);
       const isAdd = Boolean(existing && form.addMode && form.addMode.checked);
-      if (cIn === 0 && oIn === 0 && !existing) {
-        alert('Vui lòng nhập ít nhất số Thùng hoặc số Lẻ.');
+      if (cIn === 0 && oIn === 0) {
+        alert(existing && !isAdd
+          ? 'Nếu muốn xóa mã này về 0, hãy bấm nút thùng rác ở danh sách Kiểm kho.'
+          : 'Vui lòng nhập ít nhất số Thùng hoặc số Lẻ.');
         return false;
       }
 
