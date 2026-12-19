@@ -31274,7 +31274,7 @@ const DD_COUNT_COND_META = {
 const DD_PALLET_USAGE_META = {
   in_use:   { label: 'Đang kê hàng trong kho',    short: 'Đang kê hàng', color: '#1D4ED8', bg: 'rgba(37,99,235,0.1)' },
   empty:    { label: 'Pallet trống xếp chồng',    short: 'Trống tại bãi', color: '#047857', bg: 'rgba(16,185,129,0.12)' },
-  on_truck: { label: 'Theo xe / Gửi ngoài khách', short: 'Theo xe/Ngoài', color: '#B45309', bg: 'rgba(217,119,6,0.14)' }
+  on_truck: { label: 'Tạm để sân / Chờ xuất', short: 'Ngoài sân', color: '#B45309', bg: 'rgba(217,119,6,0.14)' }
 };
 
 // =========================================================================
@@ -33680,6 +33680,7 @@ function ddComputePalletAuditRows(state, explicitScope = null) {
   const catalog = state.catalog || [];
   const logs = (state.logs || []).filter(l => ddMatchActiveScope(l, sc));
   const openLoans = (_ddPalletLoansCache || []).filter(ln => ln.status === 'open' && ddMatchActiveScope(ln, sc));
+  const scopedMovs = (_ddPalletMovementsCache || []).filter(m => ddMatchActiveScope(m, sc));
 
   const map = new Map();
   catalog.forEach(p => {
@@ -33704,6 +33705,10 @@ function ddComputePalletAuditRows(state, explicitScope = null) {
       totalPurchasedCost: Math.max(0, Number(p.totalPurchasedCost || 0)),
       totalDisposedQty: Math.max(0, Number(p.totalDisposedQty || 0)),
       totalDisposedCost: Math.max(0, Number(p.totalDisposedCost || 0)),
+      scopedDisposedQty: 0,
+      scopedDisposedCost: 0,
+      scopedPurchasedQty: 0,
+      scopedPurchasedCost: 0,
       goodQty: 0,
       repairQty: 0,
       brokenQty: 0,
@@ -33717,6 +33722,18 @@ function ddComputePalletAuditRows(state, explicitScope = null) {
       whBreakdown,
       logs: []
     });
+  });
+
+  scopedMovs.forEach(m => {
+    const row = map.get(m.palletId);
+    if (!row) return;
+    if (m.type === 'dispose') {
+      row.scopedDisposedQty += Math.abs(Number(m.qty || 0));
+      row.scopedDisposedCost += Math.max(0, Number(m.totalCost || 0));
+    } else if (m.type === 'purchase') {
+      row.scopedPurchasedQty += Math.max(0, Number(m.qty || 0));
+      row.scopedPurchasedCost += Math.max(0, Number(m.totalCost || 0));
+    }
   });
 
   const touchWh = (row, item) => {
@@ -33766,12 +33783,18 @@ function ddComputePalletAuditRows(state, explicitScope = null) {
   const rows = [];
   let sumBook = 0, sumActual = 0, sumGood = 0, sumRepair = 0, sumBroken = 0, sumOnTruck = 0;
   let sumOpenLoan = 0, sumOverdueLoan = 0, sumMissingQty = 0, sumMissingVal = 0, sumSurplusQty = 0, sumBrokenVal = 0;
-  let sumPurchasedCost = 0, sumDisposedQty = 0, cntUncounted = 0;
+  let sumPurchasedCost = 0, sumDisposedQty = 0, sumDisposedCost = 0, cntUncounted = 0;
 
   map.forEach(r => {
     r.isCounted = r.logCount > 0;
     r.accountedTotal = r.actualTotal + r.openLoanQty;
     r.rawDiffQty = r.accountedTotal - r.bookQty;
+
+    // Số đã hủy / đã mua chuẩn theo đúng phạm vi đang lọc (Toàn cty / Đơn vị / Kho nhỏ)
+    r.disposedQty = sc.mode === 'all' ? Math.max(r.totalDisposedQty, r.scopedDisposedQty) : r.scopedDisposedQty;
+    r.disposedCost = sc.mode === 'all' ? Math.max(r.totalDisposedCost, r.scopedDisposedCost) : r.scopedDisposedCost;
+    r.purchasedQty = sc.mode === 'all' ? Math.max(r.totalPurchasedQty, r.scopedPurchasedQty) : r.scopedPurchasedQty;
+    r.purchasedCost = sc.mode === 'all' ? Math.max(r.totalPurchasedCost, r.scopedPurchasedCost) : r.scopedPurchasedCost;
 
     if (r.bookQty === 0 && r.accountedTotal === 0 && !r.isCounted) {
       r.status = 'idle';
@@ -33779,7 +33802,6 @@ function ddComputePalletAuditRows(state, explicitScope = null) {
       r.missingQty = 0;
       r.surplusQty = 0;
     } else if (r.bookQty > 0 && !r.isCounted) {
-      // Chưa có lượt kiểm nào -> Chờ kiểm kê (KHÔNG báo thất thoát giả)
       r.status = 'uncounted';
       r.diffQty = 0;
       r.missingQty = 0;
@@ -33794,8 +33816,8 @@ function ddComputePalletAuditRows(state, explicitScope = null) {
 
     r.missingVal = Math.round(r.missingQty * r.unitPrice);
     r.brokenVal = Math.round(r.brokenQty * r.unitPrice);
-    const lifeBase = Math.max(r.bookQty + r.totalDisposedQty, r.totalPurchasedQty, 1);
-    r.damageRatePct = r.totalDisposedQty > 0 ? Math.min(100, Math.round((r.totalDisposedQty / lifeBase) * 1000) / 10) : 0;
+    const lifeBase = Math.max(r.bookQty + r.disposedQty, r.purchasedQty, 1);
+    r.damageRatePct = r.disposedQty > 0 ? Math.min(100, Math.round((r.disposedQty / lifeBase) * 1000) / 10) : 0;
     r.whList = Array.from(r.whBreakdown.values());
 
     sumBook += r.bookQty;
@@ -33810,8 +33832,9 @@ function ddComputePalletAuditRows(state, explicitScope = null) {
     sumMissingVal += r.missingVal;
     sumSurplusQty += r.surplusQty;
     sumBrokenVal += r.brokenVal;
-    sumPurchasedCost += r.totalPurchasedCost;
-    sumDisposedQty += r.totalDisposedQty;
+    sumPurchasedCost += r.purchasedCost;
+    sumDisposedQty += r.disposedQty;
+    sumDisposedCost += r.disposedCost;
     rows.push(r);
   });
 
@@ -33820,7 +33843,7 @@ function ddComputePalletAuditRows(state, explicitScope = null) {
     stats: {
       sumBook, sumActual, sumGood, sumRepair, sumBroken, sumOnTruck,
       sumOpenLoan, sumOverdueLoan, sumMissingQty, sumMissingVal, sumSurplusQty, sumBrokenVal,
-      sumPurchasedCost, sumDisposedQty, cntUncounted
+      sumPurchasedCost, sumDisposedQty, sumDisposedCost, cntUncounted
     }
   };
 }
@@ -34275,6 +34298,10 @@ window.ddOpenPalletDisposeForm = function(prePalletId = '') {
         <label style="font-size:11px; font-weight:800; color:#E11D48;">${isSup ? 'Số cái hỏng / mất phải đền *' : 'Số cái hủy / thanh lý *'}</label>
         <input type="number" min="1" step="1" name="qty" required value="${initBroken > 0 ? initBroken : ''}" placeholder="VD: 5" style="margin:3px 0 0; padding:8px; font-size:16px; font-weight:900; color:#E11D48;">
       </div>
+      <label style="display:flex; align-items:flex-start; gap:7px; font-size:12px; font-weight:700; color:var(--text-main); cursor:pointer;">
+        <input type="checkbox" name="syncCountLog" checked style="width:16px; height:16px; margin:2px 0 0; -webkit-appearance:checkbox; appearance:auto; flex-shrink:0;">
+        <span>Đồng thời trừ tương ứng trong lượt đếm hiện tại (ưu tiên trừ ô Hỏng → Sửa → Nguyên để tránh báo Thừa ảo)</span>
+      </label>
       <div>
         <label style="font-size:11px; font-weight:800; color:#E11D48;">Lý do cụ thể (bắt buộc) *</label>
         <input type="text" name="reason" required placeholder="${isSup ? 'VD: Bể gãy khi bốc xếp, đền bù ký quỹ cho NCC...' : 'VD: Bể gãy không sửa được / Mục nát bán phế liệu...'}" style="margin:3px 0 0; padding:8px; font-size:13.5px;">
@@ -34292,6 +34319,7 @@ window.ddOpenPalletDisposeForm = function(prePalletId = '') {
       const res = ddResolveUnitWarehouse('', '', form.unitId.value, form.warehouseId.value);
       const qty = Math.max(0, Math.round(Number(form.qty.value || 0)));
       const reason = String(form.reason.value || '').trim();
+      const syncCountLog = Boolean(form.syncCountLog?.checked);
       if (qty <= 0) { alert('Số lượng hủy phải > 0.'); return false; }
       if (reason.length < 5) { alert('Vui lòng ghi rõ lý do hủy (ít nhất 5 ký tự).'); return false; }
 
@@ -34334,33 +34362,49 @@ window.ddOpenPalletDisposeForm = function(prePalletId = '') {
             photoUrl
           });
 
-          // Tự đối trừ số Hỏng trong lượt đếm hiện tại của đúng kho & loại pallet này (chống che giấu thất thoát thật)
+          // Đối trừ lượt đếm hiện tại cùng kho: ưu tiên brokenQty -> (nếu bật syncCountLog) repairQty -> goodQty
           let remainToDeduct = qty;
           let deductedFromLogs = 0;
-          const touchedCountLogs = [];
-          const matchingBrokenLogs = (st.logs || [])
-            .filter(l => l.palletId === p.id && l.warehouseId === res.warehouseId && Number(l.brokenQty || 0) > 0)
-            .sort((a, b) => String(a.countedAt || '').localeCompare(String(b.countedAt || '')));
+          const touchedMap = new Map();
+          const whLogs = (st.logs || [])
+            .filter(l => l.palletId === p.id && l.warehouseId === res.warehouseId && Number(l.totalQty || 0) > 0)
+            .sort((a, b) => String(b.countedAt || '').localeCompare(String(a.countedAt || '')));
 
-          matchingBrokenLogs.forEach(l => {
-            if (remainToDeduct <= 0) return;
-            const take = Math.min(remainToDeduct, Number(l.brokenQty || 0));
-            if (take <= 0) return;
-            l.brokenQty = Math.max(0, Number(l.brokenQty || 0) - take);
-            l.totalQty = Number(l.goodQty || 0) + Number(l.repairQty || 0) + l.brokenQty;
-            if (l.totalQty === 0) l.isZeroConfirm = true;
-            const tag = `[Đã duyệt hủy ${take} cái]`;
+          const deductField = (field) => {
+            whLogs.forEach(l => {
+              if (remainToDeduct <= 0) return;
+              const avail = Math.max(0, Number(l[field] || 0));
+              if (avail <= 0) return;
+              const take = Math.min(remainToDeduct, avail);
+              l[field] = avail - take;
+              l.totalQty = Number(l.goodQty || 0) + Number(l.repairQty || 0) + Number(l.brokenQty || 0);
+              if (l.totalQty === 0) l.isZeroConfirm = true;
+              l.syncedCloud = true;
+              remainToDeduct -= take;
+              deductedFromLogs += take;
+              touchedMap.set(l.id, (touchedMap.get(l.id) || 0) + take);
+            });
+          };
+
+          deductField('brokenQty');
+          if (syncCountLog && remainToDeduct > 0) {
+            deductField('repairQty');
+            deductField('goodQty');
+          }
+
+          const touchedLogs = [];
+          touchedMap.forEach((takenCnt, logId) => {
+            const l = whLogs.find(x => x.id === logId);
+            if (!l) return;
+            const tag = `[Đã duyệt hủy ${takenCnt} cái]`;
             l.note = l.note ? `${l.note} ${tag}` : tag;
-            l.syncedCloud = true;
-            remainToDeduct -= take;
-            deductedFromLogs += take;
-            touchedCountLogs.push(l);
+            touchedLogs.push(l);
           });
 
           const batch = writeBatch(db);
           batch.set(doc(db, 'palletAssets', p.id), p, { merge: true });
           batch.set(doc(db, 'palletMovements', mov.id), mov);
-          touchedCountLogs.forEach(l => {
+          touchedLogs.forEach(l => {
             batch.set(doc(db, 'palletCountLogs', l.id), l, { merge: true });
           });
           await batch.commit();
@@ -34369,8 +34413,8 @@ window.ddOpenPalletDisposeForm = function(prePalletId = '') {
           _ddPalletMovementsCache.unshift(mov);
           _ddTempPalletDisposePhoto = '';
           playSystemSound('success');
-          const syncHint = deductedFromLogs > 0 ? ` (đã tự trừ ${deductedFromLogs} cái hỏng trong lượt đếm)` : '';
-          showToast(`Đã duyệt trừ -${qty} [${p.code}] tại [${res.unitName} / ${res.warehouseName}]${syncHint}.`, 'success', 3200);
+          const syncHint = deductedFromLogs > 0 ? ` (đã trừ ${deductedFromLogs} cái trong lượt đếm)` : '';
+          showToast(`Đã duyệt hủy -${qty} [${p.code}] tại [${res.unitName} / ${res.warehouseName}]${syncHint}.`, 'success', 3200);
           ddOpenPalletAssetAuditModal();
         } catch (err) {
           alert('⛔ Lỗi lưu phiếu hủy: ' + err.message);
@@ -34380,12 +34424,10 @@ window.ddOpenPalletDisposeForm = function(prePalletId = '') {
     }
   });
 
-  // Gắn sự kiện cập nhật gợi ý khi đổi Đơn vị / Kho trong form Hư hỏng
   document.getElementById('ddPlDispUnitSel')?.addEventListener('change', () => setTimeout(ddUpdateDisposeBrokenHint, 20));
   document.getElementById('ddPlDispWhSel')?.addEventListener('change', ddUpdateDisposeBrokenHint);
   ddUpdateDisposeBrokenHint();
 };
-
 // Nghiệp vụ riêng cho Pallet mượn NCC (Ký quỹ): Nhận vỏ từ NCC & Trả vỏ lại NCC
 window.ddOpenPalletSupplierMoveForm = function(palletId, direction = 'in') {
   if (!ddCanAuditWarehouse()) return alert('⛔ Chỉ Admin, Manager hoặc Kế toán mới được ghi nhận Nhận / Trả vỏ NCC!');
@@ -34729,7 +34771,7 @@ window.ddOpenPalletTypeFormModal = function(editPalletId = '') {
         <input type="text" inputmode="numeric" name="unitPrice" value="${item && item.unitPrice > 0 ? Number(item.unitPrice).toLocaleString('en-US') : ''}" oninput="formatFleetNumInput(this)" placeholder="VD: 250,000" style="margin:3px 0 0; padding:8px 10px; font-size:15px; font-weight:800; color:#D97706;">
       </div>
 
-      ${(isAdmin || !item) ? `
+      ${isAdmin ? `
         <div style="background:var(--bg-dark); border:1px solid var(--card-border); border-radius:10px; padding:9px 10px; max-height:195px; overflow-y:auto;">
           <div style="font-size:11.5px; font-weight:900; color:var(--primary); margin-bottom:4px;">
             <i class="fa-solid fa-sitemap"></i> Tồn sổ theo từng Kho (mọi thay đổi tự ghi vào Sổ cái):
@@ -34952,7 +34994,7 @@ window.ddOpenPalletCountLogForm = function(palletId = '', editLogId = '') {
           <select name="usageState" style="margin:3px 0 0; padding:8px; font-size:13px; font-weight:700;">
             <option value="in_use" ${initUsage === 'in_use' ? 'selected' : ''}>Đang kê hàng</option>
             <option value="empty" ${initUsage === 'empty' ? 'selected' : ''}>Trống xếp chồng</option>
-            <option value="on_truck" ${initUsage === 'on_truck' ? 'selected' : ''}>Theo xe / Ngoài khách</option>
+            <option value="on_truck" ${initUsage === 'on_truck' ? 'selected' : ''}>Tạm để sân / Chờ xuất</option>
           </select>
         </div>
       </div>
@@ -35430,6 +35472,20 @@ window.ddOpenPalletMoreMenu = function() {
   document.body.appendChild(wrap);
 };
 
+let _ddPalletSummaryFilter = 'all'; // 'all' | 'uncounted' | 'short' | 'damaged'
+
+window.ddSetPalletAuditView = function(view) {
+  _ddPalletAuditView = view || 'summary';
+  if (_ddPalletAuditView !== 'summary') _ddPalletSummaryFilter = 'all';
+  window.ddOpenPalletAssetAuditModal(false);
+};
+
+window.ddSetPalletSummaryFilter = function(filterMode) {
+  _ddPalletAuditView = 'summary';
+  _ddPalletSummaryFilter = (_ddPalletSummaryFilter === filterMode && filterMode !== 'all') ? 'all' : (filterMode || 'all');
+  window.ddOpenPalletAssetAuditModal(false);
+};
+
 window.ddOpenPalletAssetAuditModal = async function(forceCloudSync = false) {
   if (!ddCanUseStockCount()) return alert('⛔ Tài khoản chỉ xem không có quyền kiểm kho!');
 
@@ -35454,26 +35510,37 @@ window.ddOpenPalletAssetAuditModal = async function(forceCloudSync = false) {
   const skuCount = new Set(skuScoped.map(x => String(x.code || '').trim().toUpperCase())).size;
   const { rows, scopedLogs, openLoans, stats } = ddComputePalletAuditRows(s, sc);
   const palById = new Map(s.catalog.map(p => [p.id, p]));
-  const visibleRows = rows.filter(r => _ddPalletAuditOwnerFilter === 'all' || r.ownerType === _ddPalletAuditOwnerFilter);
+
+  const visibleRows = rows.filter(r => {
+    if (_ddPalletAuditOwnerFilter !== 'all' && r.ownerType !== _ddPalletAuditOwnerFilter) return false;
+    if (_ddPalletSummaryFilter === 'uncounted') return r.status === 'uncounted';
+    if (_ddPalletSummaryFilter === 'short') return r.status === 'short';
+    if (_ddPalletSummaryFilter === 'damaged') return r.repairQty > 0 || r.brokenQty > 0 || r.disposedQty > 0;
+    return true;
+  });
+
+  const movsScoped = (_ddPalletMovementsCache || []).filter(m =>
+    ddMatchActiveScope(m, sc)
+    || (m.toUnitId && ddMatchActiveScope({ unitId: m.toUnitId, unitName: m.toUnitName, warehouseId: m.toWarehouseId, warehouseName: m.toWarehouseName }, sc))
+  );
   const fmtK = (n) => n >= 1000 ? `${Math.round(n / 1000).toLocaleString('en-US')}K` : `${n}đ`;
 
-  // Header thu gọn còn 3 tầng rõ ràng, không trùng nút, tối đa diện tích hiển thị thẻ
+  // Thanh thống kê: MỌI nút đều bấm lọc / chuyển view được ngay
   const statLineHtml = canAudit
     ? `
       <div class="fleet-stat-strip" style="margin-bottom:6px;">
-        <div class="fleet-stat-item ${_ddPalletAuditView==='summary'?'active':''}" onclick="_ddPalletAuditView='summary'; ddOpenPalletAssetAuditModal();"><span>●</span> Sổ/Đếm <b>${stats.sumBook}/${stats.sumActual + stats.sumOpenLoan}</b></div>
-        ${stats.cntUncounted > 0 ? `<div class="fleet-stat-item" data-kind="warning"><span>●</span> Chờ kiểm <b>${stats.cntUncounted} loại</b></div>` : ''}
-        <div class="fleet-stat-item" data-kind="${stats.sumMissingQty > 0 ? 'danger' : 'ok'}"><span>●</span> Thiếu <b>${stats.sumMissingQty}</b>${stats.sumMissingVal > 0 ? ` (-${fmtK(stats.sumMissingVal)})` : ''}</div>
-        <div class="fleet-stat-item ${_ddPalletAuditView==='loans'?'active':''}" data-kind="${stats.sumOverdueLoan > 0 ? 'danger' : 'warning'}" onclick="_ddPalletAuditView='loans'; ddOpenPalletAssetAuditModal();"><span>●</span> Nợ vỏ <b>${stats.sumOpenLoan}</b></div>
-        <div class="fleet-stat-item"><span>●</span> Sửa/Hỏng <b>${stats.sumRepair}/${stats.sumBroken}</b></div>
+        <div class="fleet-stat-item ${_ddPalletAuditView==='summary' && _ddPalletSummaryFilter==='all' ? 'active' : ''}" onclick="ddSetPalletSummaryFilter('all')"><span>●</span> Sổ/Đếm <b>${stats.sumBook}/${stats.sumActual + stats.sumOpenLoan}</b></div>
+        ${stats.cntUncounted > 0 ? `<div class="fleet-stat-item ${_ddPalletAuditView==='summary' && _ddPalletSummaryFilter==='uncounted' ? 'active' : ''}" data-kind="warning" onclick="ddSetPalletSummaryFilter('uncounted')"><span>●</span> Chờ kiểm <b>${stats.cntUncounted}</b></div>` : ''}
+        <div class="fleet-stat-item ${_ddPalletAuditView==='summary' && _ddPalletSummaryFilter==='short' ? 'active' : ''}" data-kind="${stats.sumMissingQty > 0 ? 'danger' : 'ok'}" onclick="ddSetPalletSummaryFilter('short')"><span>●</span> Thiếu <b>${stats.sumMissingQty}</b>${stats.sumMissingVal > 0 ? ` (-${fmtK(stats.sumMissingVal)})` : ''}</div>
+        <div class="fleet-stat-item ${_ddPalletAuditView==='loans' ? 'active' : ''}" data-kind="${stats.sumOverdueLoan > 0 ? 'danger' : 'warning'}" onclick="ddSetPalletAuditView('loans')"><span>●</span> Nợ vỏ <b>${stats.sumOpenLoan}</b></div>
+        <div class="fleet-stat-item ${_ddPalletAuditView==='summary' && _ddPalletSummaryFilter==='damaged' ? 'active' : ''}" data-kind="${(stats.sumDisposedQty > 0 || stats.sumBroken > 0) ? 'danger' : 'warning'}" onclick="ddSetPalletSummaryFilter('damaged')"><span>●</span> Hủy/Hỏng <b>${stats.sumDisposedQty}/${stats.sumRepair + stats.sumBroken}</b></div>
       </div>
     `
     : `
       <div class="fleet-stat-strip" style="margin-bottom:6px;">
-        <div class="fleet-stat-item"><span>●</span> Đã đếm <b>${stats.sumActual} cái</b></div>
-        <div class="fleet-stat-item" data-kind="ok"><span>●</span> Nguyên <b>${stats.sumGood}</b></div>
-        <div class="fleet-stat-item" data-kind="warning"><span>●</span> Sửa <b>${stats.sumRepair}</b></div>
-        <div class="fleet-stat-item" data-kind="danger"><span>●</span> Hỏng <b>${stats.sumBroken}</b></div>
+        <div class="fleet-stat-item ${_ddPalletSummaryFilter==='all'?'active':''}" onclick="ddSetPalletSummaryFilter('all')"><span>●</span> Đã đếm <b>${stats.sumActual} cái</b></div>
+        <div class="fleet-stat-item" data-kind="ok" onclick="ddSetPalletSummaryFilter('all')"><span>●</span> Nguyên <b>${stats.sumGood}</b></div>
+        <div class="fleet-stat-item ${_ddPalletSummaryFilter==='damaged'?'active':''}" data-kind="warning" onclick="ddSetPalletSummaryFilter('damaged')"><span>●</span> Sửa/Hỏng <b>${stats.sumRepair}/${stats.sumBroken}</b></div>
       </div>
     `;
 
@@ -35483,10 +35550,10 @@ window.ddOpenPalletAssetAuditModal = async function(forceCloudSync = false) {
 
     <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap;">
       <div class="fleet-chip-row" style="flex:1; min-width:210px;">
-        <button type="button" class="fleet-chip ${_ddPalletAuditView==='summary'?'active':''}" onclick="_ddPalletAuditView='summary'; ddOpenPalletAssetAuditModal();">Tổng hợp (${rows.length})</button>
-        ${canAudit ? `<button type="button" class="fleet-chip ${_ddPalletAuditView==='loans'?'active':''}" data-kind="forklift" onclick="_ddPalletAuditView='loans'; ddOpenPalletAssetAuditModal();">Nợ vỏ (${openLoans.length})</button>` : ''}
-        ${canAudit ? `<button type="button" class="fleet-chip ${_ddPalletAuditView==='ledger'?'active':''}" data-kind="log" onclick="_ddPalletAuditView='ledger'; ddOpenPalletAssetAuditModal();">Sổ cái (${_ddPalletMovementsCache.length})</button>` : ''}
-        <button type="button" class="fleet-chip ${_ddPalletAuditView==='logs'?'active':''}" data-kind="view" onclick="_ddPalletAuditView='logs'; ddOpenPalletAssetAuditModal();">Lượt đếm (${scopedLogs.length})</button>
+        <button type="button" class="fleet-chip ${_ddPalletAuditView==='summary'?'active':''}" onclick="ddSetPalletAuditView('summary')">Tổng hợp (${rows.length})</button>
+        ${canAudit ? `<button type="button" class="fleet-chip ${_ddPalletAuditView==='loans'?'active':''}" data-kind="forklift" onclick="ddSetPalletAuditView('loans')">Nợ vỏ (${openLoans.length})</button>` : ''}
+        ${canAudit ? `<button type="button" class="fleet-chip ${_ddPalletAuditView==='ledger'?'active':''}" data-kind="log" onclick="ddSetPalletAuditView('ledger')">Sổ cái (${movsScoped.length})</button>` : ''}
+        <button type="button" class="fleet-chip ${_ddPalletAuditView==='logs'?'active':''}" data-kind="view" onclick="ddSetPalletAuditView('logs')">Lượt đếm (${scopedLogs.length})</button>
       </div>
       <div style="display:flex; align-items:center; gap:5px; flex-shrink:0;">
         ${canAudit ? `<button type="button" class="sales-ghost-btn" onclick="ddOpenPalletTransferForm()" style="padding:5px 8px; font-size:11.5px;" title="Chuyển kho 2 cấp"><i class="fa-solid fa-right-left" style="color:#2563EB;"></i> Chuyển</button>` : ''}
@@ -35538,10 +35605,6 @@ window.ddOpenPalletAssetAuditModal = async function(forceCloudSync = false) {
       `;
     }).join('') : `<div style="text-align:center; padding:34px; color:var(--text-muted); font-weight:700;">Chưa có phiếu nợ vỏ Pallet nào. Bấm <b>+Nợ</b> ở trên để ghi nhận khi giao vỏ theo xe / đại lý.</div>`;
   } else if (_ddPalletAuditView === 'ledger' && canAudit) {
-    const movs = (_ddPalletMovementsCache || []).filter(m =>
-      ddMatchActiveScope(m, sc)
-      || (m.toUnitId && ddMatchActiveScope({ unitId: m.toUnitId, unitName: m.toUnitName, warehouseId: m.toWarehouseId, warehouseName: m.toWarehouseName }, sc))
-    );
     const getMovBadge = (m) => {
       if (m.type === 'transfer') {
         return m.transferScope === 'internal'
@@ -35561,7 +35624,7 @@ window.ddOpenPalletAssetAuditModal = async function(forceCloudSync = false) {
       return dict[m.type] || { lbl: m.type, col: '#64748B' };
     };
 
-    bodyHtml = movs.length > 0 ? movs.map(m => {
+    bodyHtml = movsScoped.length > 0 ? movsScoped.map(m => {
       const mm = getMovBadge(m);
       const fromLbl = m.warehouseName ? `${m.unitName} / ${m.warehouseName}` : (m.unitName || '');
       const toLbl = m.toWarehouseName ? `${m.toUnitName} / ${m.toWarehouseName}` : (m.toUnitName || '');
@@ -35587,7 +35650,7 @@ window.ddOpenPalletAssetAuditModal = async function(forceCloudSync = false) {
           ${m.photoUrl ? `<div style="margin-top:6px;"><img src="${m.photoUrl}" onclick="openImageLightbox('${window.escJsStr(m.photoUrl)}', 'Ảnh chứng từ ${window.escJsStr(m.palletCode)}')" style="width:62px; height:62px; border-radius:8px; object-fit:cover; border:1px solid var(--card-border); cursor:zoom-in;"></div>` : ''}
         </div>
       `;
-    }).join('') : `<div style="text-align:center; padding:34px; color:var(--text-muted); font-weight:700;">Chưa có chứng từ biến động sổ cái nào.</div>`;
+    }).join('') : `<div style="text-align:center; padding:34px; color:var(--text-muted); font-weight:700;">Chưa có chứng từ biến động sổ cái nào trong phạm vi này.</div>`;
   } else if (_ddPalletAuditView === 'logs') {
     bodyHtml = scopedLogs.length > 0 ? scopedLogs.map(l => {
       const p = palById.get(l.palletId);
@@ -35610,7 +35673,7 @@ window.ddOpenPalletAssetAuditModal = async function(forceCloudSync = false) {
           <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:6px; font-size:12px; font-weight:800; background:var(--bg-dark); padding:6px 9px; border-radius:8px;">
             ${l.isZeroConfirm && l.totalQty === 0
               ? `<span style="color:#B45309;">Xác nhận thực tế kho = 0 cái</span>`
-              : `<span style="color:#047857;">Nguyên: ${l.goodQty}</span>${l.repairQty > 0 ? `<span style="color:#B45309;">• Sửa: ${l.repairQty}</span>` : ''}${l.brokenQty > 0 ? `<span style="color:#BE123C;">• Hỏng: ${l.brokenQty}</span>` : ''}`}
+              : `<span style="color:#047857;">Nguyên: ${l.goodQty}</span>${l.repairQty > 0 ? `<span style="color:#B45309;">• Sửa: ${l.repairQty}</span>` : ''}${l.brokenQty > 0 ? `<span style="color:#BE123C;">• Hỏng chờ hủy: ${l.brokenQty}</span>` : ''}`}
             <span style="margin-left:auto; color:var(--primary);">Tổng: ${l.totalQty} cái</span>
           </div>
           ${(l.formula || l.note) ? `<div style="font-size:11.5px; color:var(--text-muted); margin-top:5px;">${l.formula ? `[${window.escHtml(l.formula)}] ` : ''}${window.escHtml(l.note || '')}</div>` : ''}
@@ -35642,7 +35705,6 @@ window.ddOpenPalletAssetAuditModal = async function(forceCloudSync = false) {
         </div>
       ` : '';
 
-      // Tách rõ hành động chuẩn nghiệp vụ cho Pallet Cty sở hữu vs Pallet mượn NCC (Ký quỹ)
       const actionButtonsHtml = isSup
         ? `
           ${canAudit ? `<button type="button" class="sales-ghost-btn" onclick="ddOpenPalletSupplierMoveForm('${safeId}', 'in')"><i class="fa-solid fa-arrow-down" style="color:#059669;"></i> Nhận NCC</button>` : ''}
@@ -35668,7 +35730,7 @@ window.ddOpenPalletAssetAuditModal = async function(forceCloudSync = false) {
               </div>
               <div class="wh-pick-name" style="margin-top:3px;">${window.escHtml(r.name)}</div>
               <div class="wh-pick-sub">
-                ${canAudit ? `${isSup ? 'Ký quỹ' : 'Giá BQ'}: <b>${r.unitPrice > 0 ? r.unitPrice.toLocaleString('en-US') + 'đ' : '—'}</b>${!isSup && r.totalPurchasedCost > 0 ? ` • Đã mua: ${fmtK(r.totalPurchasedCost)}` : ''}${r.damageRatePct > 0 ? ` • Hỏng: <b style="color:#E11D48;">${r.damageRatePct}%</b>` : ''} • ` : ''}${r.logCount} lượt đếm
+                ${canAudit ? `${isSup ? 'Ký quỹ' : 'Giá BQ'}: <b>${r.unitPrice > 0 ? r.unitPrice.toLocaleString('en-US') + 'đ' : '—'}</b>${!isSup && r.purchasedCost > 0 ? ` • Đã mua: ${fmtK(r.purchasedCost)}` : ''} • ` : ''}${r.logCount} lượt đếm
               </div>
             </div>
             <span style="background:${stColor}16; color:${stColor}; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:800; white-space:nowrap; flex-shrink:0;">${diffLabel}</span>
@@ -35689,10 +35751,17 @@ window.ddOpenPalletAssetAuditModal = async function(forceCloudSync = false) {
 
           <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:6px; font-size:11.5px; font-weight:700; color:var(--text-muted);">
             <span>Nguyên: <b style="color:#047857;">${r.goodQty}</b></span>
-            <span>• Sửa: <b style="color:#B45309;">${r.repairQty}</b></span>
-            <span>• Hỏng: <b style="color:#BE123C;">${r.brokenQty}</b></span>
+            <span>• Cần sửa: <b style="color:#B45309;">${r.repairQty}</b></span>
+            <span>• Hỏng chờ hủy: <b style="color:#BE123C;">${r.brokenQty}</b></span>
             ${r.overdueLoanQty > 0 ? `<span style="color:#E11D48; font-weight:800;">• Nợ quá hạn: ${r.overdueLoanQty}</span>` : ''}
           </div>
+
+          ${(canAudit && r.disposedQty > 0) ? `
+            <div onclick="ddSetPalletAuditView('ledger')" style="cursor:pointer; margin-top:6px; font-size:11.5px; font-weight:800; color:#9F1239; background:rgba(225,29,72,0.08); border:1px dashed rgba(225,29,72,0.32); padding:5px 8px; border-radius:7px; display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
+              <span><i class="fa-solid fa-ban"></i> ${isSup ? 'Đã đền bù NCC' : 'Đã duyệt hủy hỏng'}: <b>${r.disposedQty} cái</b>${r.disposedCost > 0 ? ` (-${r.disposedCost.toLocaleString('en-US')} đ)` : ''} • ${r.damageRatePct}%</span>
+              <span style="text-decoration:underline; font-size:11px;">Xem Sổ cái →</span>
+            </div>
+          ` : ''}
 
           ${whPillsHtml}
 
@@ -35707,7 +35776,7 @@ window.ddOpenPalletAssetAuditModal = async function(forceCloudSync = false) {
           </div>
         </div>
       `;
-    }).join('') : `<div style="text-align:center; padding:34px; color:var(--text-muted); font-weight:700;">Chưa có loại Pallet nào.${canAudit ? ' Bấm <b>⋯ ➔ + Thêm loại Pallet mới</b>.' : ''}</div>`;
+    }).join('') : `<div style="text-align:center; padding:34px; color:var(--text-muted); font-weight:700;">${_ddPalletSummaryFilter !== 'all' ? 'Không có loại Pallet nào thuộc mục lọc này. Bấm <b>Sổ/Đếm</b> để xem tất cả.' : `Chưa có loại Pallet nào.${canAudit ? ' Bấm <b>⋯ ➔ + Thêm loại Pallet mới</b>.' : ''}`}</div>`;
   }
 
   ddOpenWarehouseModal(
