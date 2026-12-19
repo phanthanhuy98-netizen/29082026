@@ -33628,6 +33628,7 @@ window.ddSyncPalletLedgerFromCloud = async function(force = false) {
     }
 
     _ddPalletCloudLoadedUid = currentUser.uid;
+    if (typeof window.recalculatePalletAlertBadge === 'function') window.recalculatePalletAlertBadge();
   } catch (err) {
     console.warn('Chưa đồng bộ được sổ cái Pallet:', err);
   } finally {
@@ -34531,8 +34532,35 @@ window.ddOpenPalletSupplierMoveForm = function(palletId, direction = 'in') {
 // =========================================================================
 // 5. SỔ NỢ Pallet (THEO XE TẢI / ĐẠI LÝ — GẮN 2 CẤP ĐƠN VỊ & KHO)
 // =========================================================================
+window.ddGetPalletAvailAtWh = function(palletId, whId) {
+  const s = ddGetPalletAuditState();
+  const p = s.catalog.find(x => x.id === palletId);
+  const book = (p && whId) ? ddGetPalletBookQtyForWarehouse(p, whId) : 0;
+  const loaned = (_ddPalletLoansCache || [])
+    .filter(ln => ln.status === 'open' && ln.palletId === palletId && ln.warehouseId === whId)
+    .reduce((sum, ln) => sum + Math.max(0, Number(ln.qty || 0) - Number(ln.returnedQty || 0)), 0);
+  return { p, book, loaned, avail: Math.max(0, book - loaned) };
+};
+
+window.ddUpdatePalletLoanStockHint = function() {
+  const hint = document.getElementById('ddPlLoanStockHint');
+  const pId = document.getElementById('ddPlLoanPalletSel')?.value;
+  const wId = document.getElementById('ddPlLoanWhSel')?.value;
+  const qty = Math.max(0, Math.round(Number(document.getElementById('ddPlLoanQtyInp')?.value || 0)));
+  if (!hint || !pId || !wId) return;
+
+  const { book, loaned, avail } = window.ddGetPalletAvailAtWh(pId, wId);
+  const isOver = qty > 0 && qty > avail;
+  hint.style.borderColor = isOver ? 'rgba(225,29,72,0.45)' : 'var(--card-border)';
+  hint.style.background = isOver ? 'rgba(225,29,72,0.06)' : 'var(--bg-dark)';
+  hint.innerHTML = `
+    <div>Tồn sổ tại kho: <b>${book}</b> • Đang cho mượn: <b style="color:#D97706;">${loaned}</b> • Khả dụng: <b style="color:${avail > 0 ? '#059669' : '#E11D48'};">${avail} cái</b></div>
+    ${isOver ? `<div style="color:#BE123C; font-weight:800; margin-top:2px;">⚠️ Số lượng cho mượn (${qty}) đang vượt tồn khả dụng (${avail}) — kiểm tra lại đúng Kho chưa!</div>` : ''}
+  `;
+};
+
 window.ddOpenPalletLoanForm = function(prePalletId = '') {
-  if (!ddCanAuditWarehouse()) return alert('⛔ Chỉ Admin, Manager hoặc Kế toán mới được lập phiếu Nợ Pallet!');
+  if (!ddCanAuditWarehouse()) return alert('⛔ Chỉ Admin, Manager hoặc Kế toán mới được lập phiếu Cho mượn Pallet!');
   const s = ddGetPalletAuditState();
   if (!s.catalog.length) return;
   const sc = ddGetActiveScopeInfo();
@@ -34540,14 +34568,19 @@ window.ddOpenPalletLoanForm = function(prePalletId = '') {
   const todayStr = ddGetTodayVnYmd();
   const defaultDue = typeof window.addDaysToYmd === 'function' ? window.addDaysToYmd(todayStr, 5) : todayStr;
   const trucks = (window.fleetVehicles || []).filter(v => !v.isDeleted && v.status !== 'inactive' && v.type !== 'forklift');
+  const custArr = Array.isArray(window.customers) ? window.customers : (Array.isArray(window.allCustomers) ? window.allCustomers : []);
+  const custSuggestions = custArr
+    .filter(c => c && !c.isDeleted && (c.name || c.tenKH))
+    .slice(0, 120)
+    .map(c => String(c.name || c.tenKH).trim());
 
   ddOpenMiniFormModal({
-    title: 'Ghi Nợ Pallet (Theo Xe / Khách)',
-    submitLabel: 'Lưu phiếu Nợ Pallet',
+    title: 'Cho Mượn / Ghi Nợ Pallet (Theo Xe / Khách)',
+    submitLabel: 'Lưu phiếu cho mượn',
     fieldsHtml: `
       <div>
         <label style="font-size:11px; font-weight:800; color:var(--text-muted);">Loại Pallet *</label>
-        <select name="palletId" style="margin:3px 0 0; padding:8px; font-size:13.5px; font-weight:800; color:var(--primary);">
+        <select id="ddPlLoanPalletSel" name="palletId" onchange="ddUpdatePalletLoanStockHint()" style="margin:3px 0 0; padding:8px; font-size:13.5px; font-weight:800; color:var(--primary);">
           ${s.catalog.map(p => `<option value="${window.escHtml(p.id)}" ${p.id === selId ? 'selected' : ''}>[${window.escHtml(p.code)}] ${window.escHtml(p.name)}</option>`).join('')}
         </select>
       </div>
@@ -34555,12 +34588,13 @@ window.ddOpenPalletLoanForm = function(prePalletId = '') {
         unitSelectId: 'ddPlLoanUnitSel', whSelectId: 'ddPlLoanWhSel',
         selectedUnitId: sc.unitId !== 'all' ? sc.unitId : '',
         selectedWhId: sc.whId !== 'all' ? sc.whId : '',
-        unitLabel: 'Đơn vị xuất vỏ *', whLabel: 'Kho xuất vỏ *'
+        unitLabel: 'Đơn vị xuất Pallet *', whLabel: 'Kho xuất Pallet *'
       })}
+      <div id="ddPlLoanStockHint" style="background:var(--bg-dark); border:1px solid var(--card-border); border-radius:9px; padding:7px 9px; font-size:11.5px; line-height:1.45;"></div>
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
         <div>
-          <label style="font-size:11px; font-weight:800; color:#D97706;">Số lượng mượn *</label>
-          <input type="number" min="1" step="1" name="qty" required placeholder="VD: 8" style="margin:3px 0 0; padding:8px; font-size:16px; font-weight:900; color:#D97706;">
+          <label style="font-size:11px; font-weight:800; color:#D97706;">Số lượng cho mượn *</label>
+          <input id="ddPlLoanQtyInp" type="number" min="1" step="1" name="qty" required placeholder="VD: 8" oninput="ddUpdatePalletLoanStockHint()" style="margin:3px 0 0; padding:8px; font-size:16px; font-weight:900; color:#D97706;">
         </div>
         <div>
           <label style="font-size:11px; font-weight:800; color:var(--text-muted);">Đối tượng giữ</label>
@@ -34572,14 +34606,15 @@ window.ddOpenPalletLoanForm = function(prePalletId = '') {
       </div>
       <div>
         <label style="font-size:11px; font-weight:800; color:var(--text-muted);">Biển số xe / Tên Đại lý *</label>
-        <input type="text" name="borrowerName" list="ddLoanTruckList" required placeholder="VD: 93H-075.78 (A.Toàn)" style="margin:3px 0 0; padding:8px; font-size:13.5px; font-weight:700;">
+        <input type="text" name="borrowerName" list="ddLoanTruckList" required placeholder="VD: 93H-075.78 (A.Toàn) hoặc Tên đại lý..." style="margin:3px 0 0; padding:8px; font-size:13.5px; font-weight:700;">
         <datalist id="ddLoanTruckList">
           ${trucks.map(v => `<option value="${window.escHtml(v.plateNumber + (v.driverName ? ' (' + v.driverName + ')' : ''))}"></option>`).join('')}
+          ${custSuggestions.map(nm => `<option value="${window.escHtml(nm)}"></option>`).join('')}
         </datalist>
       </div>
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
         <div>
-          <label style="font-size:11px; font-weight:800; color:var(--text-muted);">Ngày giao vỏ</label>
+          <label style="font-size:11px; font-weight:800; color:var(--text-muted);">Ngày giao Pallet</label>
           <input type="date" name="loanDate" value="${todayStr}" required style="margin:3px 0 0; padding:8px; font-size:13px;">
         </div>
         <div>
@@ -34598,9 +34633,15 @@ window.ddOpenPalletLoanForm = function(prePalletId = '') {
       const borrowerName = String(form.borrowerName.value || '').trim();
       if (qty <= 0 || !borrowerName) return false;
 
-      const st = ddGetPalletAuditState();
-      const p = st.catalog.find(x => x.id === pId);
+      const { p, book, loaned, avail } = window.ddGetPalletAvailAtWh(pId, res.warehouseId);
       if (!p) return false;
+
+      if (qty > avail) {
+        const okOver = window.confirm(
+          `⚠️ Kho [${res.unitName} / ${res.warehouseName}] hiện có Tồn sổ ${book} cái, đang cho mượn ${loaned} cái (khả dụng: ${avail} cái).\n\nBạn đang lập phiếu cho mượn ${qty} cái (vượt ${qty - avail} cái). Bạn chắc chắn vẫn muốn lưu?`
+        );
+        if (!okOver) return false;
+      }
 
       const nowIso = new Date().toISOString();
       const loanObj = {
@@ -34631,7 +34672,7 @@ window.ddOpenPalletLoanForm = function(prePalletId = '') {
         unitId: res.unitId, unitName: res.unitName,
         warehouseId: res.warehouseId, warehouseName: res.warehouseName,
         qty, party: borrowerName,
-        reason: `Xuất mượn ${qty} vỏ (hạn trả ${formatDateDDMMYYYY(loanObj.dueDate)})`
+        reason: `Cho mượn ${qty} Pallet (hạn trả ${formatDateDDMMYYYY(loanObj.dueDate)})`
       });
 
       (async () => {
@@ -34644,16 +34685,20 @@ window.ddOpenPalletLoanForm = function(prePalletId = '') {
           _ddPalletLoansCache.unshift(loanObj);
           _ddPalletMovementsCache.unshift(mov);
           _ddPalletAuditView = 'loans';
-          playSystemSound('success');
-          showToast(`Đã ghi sổ nợ ${qty} vỏ [${p.code}] cho ${borrowerName}.`, 'success', 2600);
-          ddOpenPalletAssetAuditModal();
+          if (typeof playSystemSound === 'function') playSystemSound('success');
+          showToast(`Đã ghi sổ cho mượn ${qty} [${p.code}] cho ${borrowerName}.`, 'success', 2600);
+          ddOpenPalletAssetAuditModal(false);
         } catch (err) {
-          alert('⛔ Lỗi lưu phiếu Nợ Pallet: ' + err.message);
+          alert('⛔ Lỗi lưu phiếu cho mượn: ' + err.message);
         }
       })();
       return true;
     }
   });
+
+  document.getElementById('ddPlLoanUnitSel')?.addEventListener('change', () => setTimeout(ddUpdatePalletLoanStockHint, 20));
+  document.getElementById('ddPlLoanWhSel')?.addEventListener('change', ddUpdatePalletLoanStockHint);
+  ddUpdatePalletLoanStockHint();
 };
 
 window.ddOpenPalletLoanReturnForm = function(loanId) {
@@ -35444,6 +35489,197 @@ window.ddTriggerPalletMergeFileInput = function() {
   inp.click();
 };
   // =========================================================================
+// HỆ THỐNG CẢNH BÁO CHẤM ĐỎ PALLET (GIỐNG TAB ĐỘI XE) & NHẮC ĐÒI QUA ZALO
+// =========================================================================
+function ddCalcPalletAlertSummary() {
+  const empty = { overdueLoans: [], dueSoonLoans: [], shortRows: [], brokenRows: [], urgentCount: 0, warnCount: 0, total: 0 };
+  if (typeof ddCanAuditWarehouse !== 'function' || !ddCanAuditWarehouse()) return empty;
+
+  const s = ddGetPalletAuditState();
+  const { rows, openLoans } = ddComputePalletAuditRows(s, { mode: 'all', unitId: 'all', whId: 'all', label: 'Tất cả' });
+  const daysFn = typeof window.parseFleetDaysLeft === 'function' ? window.parseFleetDaysLeft : null;
+
+  const overdueLoans = [];
+  const dueSoonLoans = [];
+  (openLoans || []).forEach(ln => {
+    if (!ln.dueDate || !daysFn) return;
+    const dLeft = daysFn(ln.dueDate);
+    if (dLeft === null) return;
+    if (dLeft < 0) overdueLoans.push({ ...ln, dLeft });
+    else if (dLeft <= 2) dueSoonLoans.push({ ...ln, dLeft });
+  });
+
+  const shortRows = rows.filter(r => r.status === 'short' && r.missingQty > 0);
+  const brokenRows = rows.filter(r => r.brokenQty > 0);
+  const urgentCount = overdueLoans.length + shortRows.length;
+  const warnCount = dueSoonLoans.length + brokenRows.length;
+  return { overdueLoans, dueSoonLoans, shortRows, brokenRows, urgentCount, warnCount, total: urgentCount + warnCount };
+}
+
+window.recalculatePalletAlertBadge = function() {
+  const info = ddCalcPalletAlertSummary();
+  const count = info.urgentCount > 0 ? info.urgentCount : info.warnCount;
+  const bgCol = info.urgentCount > 0 ? '#E11D48' : '#D97706';
+
+  const targets = document.querySelectorAll(
+    '[data-tab="productsAdmin"], button[onclick*="productsAdmin"], .nav-item[onclick*="productsAdmin"], button[onclick*="ddOpenStockCountModal"], button[onclick*="ddOpenPalletAssetAuditModal"]'
+  );
+
+  targets.forEach(el => {
+    let badge = el.querySelector('.dd-pallet-alert-badge');
+    if (count <= 0) {
+      if (badge) badge.remove();
+      return;
+    }
+    if (!badge) {
+      badge = document.createElement('span');
+      badge.className = 'dd-pallet-alert-badge';
+      badge.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;min-width:17px;height:17px;padding:0 5px;border-radius:999px;font-size:10px;font-weight:900;color:#fff;margin-left:5px;line-height:1;vertical-align:middle;box-shadow:0 1px 4px rgba(0,0,0,0.22);';
+      el.appendChild(badge);
+    }
+    badge.style.background = bgCol;
+    badge.textContent = count > 99 ? '99+' : String(count);
+    badge.title = `${info.overdueLoans.length} nợ quá hạn • ${info.dueSoonLoans.length} sắp đến hạn • ${info.shortRows.length} loại thiếu • ${info.brokenRows.length} loại có hỏng chờ duyệt`;
+  });
+};
+
+function ddBuildPalletAlertBannerHtml(rows, openLoans, canAudit) {
+  if (!canAudit) return '';
+  const daysFn = typeof window.parseFleetDaysLeft === 'function' ? window.parseFleetDaysLeft : null;
+  const overdue = (openLoans || []).filter(ln => ln.dueDate && daysFn && daysFn(ln.dueDate) < 0);
+  const dueSoon = (openLoans || []).filter(ln => ln.dueDate && daysFn && daysFn(ln.dueDate) >= 0 && daysFn(ln.dueDate) <= 2);
+  const shortCnt = (rows || []).filter(r => r.status === 'short' && r.missingQty > 0).length;
+  const brokenSum = (rows || []).reduce((sum, r) => sum + Number(r.brokenQty || 0), 0);
+
+  if (overdue.length === 0 && dueSoon.length === 0 && shortCnt === 0 && brokenSum === 0) return '';
+
+  const isDanger = overdue.length > 0 || shortCnt > 0;
+  const col = isDanger ? '#BE123C' : '#B45309';
+  const bg = isDanger ? 'rgba(225,29,72,0.07)' : 'rgba(217,119,6,0.09)';
+  const bd = isDanger ? 'rgba(225,29,72,0.32)' : 'rgba(217,119,6,0.38)';
+
+  const parts = [];
+  if (overdue.length > 0) parts.push(`<b>${overdue.length}</b> phiếu nợ quá hạn`);
+  if (dueSoon.length > 0) parts.push(`<b>${dueSoon.length}</b> sắp đến hạn`);
+  if (shortCnt > 0) parts.push(`<b>${shortCnt}</b> loại thiếu sau kiểm kê`);
+  if (brokenSum > 0) parts.push(`<b>${brokenSum}</b> cái hỏng chờ duyệt hủy`);
+
+  return `
+    <div style="background:${bg}; border:1px dashed ${bd}; border-radius:10px; padding:8px 10px; margin-bottom:9px; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; font-size:12px; color:${col};">
+      <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; min-width:0;">
+        <i class="fa-solid fa-bell"></i>
+        <span>Cần xử lý: ${parts.join(' • ')}</span>
+      </div>
+      <div style="display:flex; gap:5px; flex-shrink:0; flex-wrap:wrap;">
+        ${(overdue.length > 0 || dueSoon.length > 0) ? `<button type="button" class="sales-ghost-btn" onclick="ddCopyPalletOverdueZalo()" style="padding:3px 8px; font-size:11px; color:#0068FF; border-color:rgba(0,104,255,0.3); font-weight:800;"><i class="fa-solid fa-paper-plane"></i> Nhắc Zalo</button>` : ''}
+        ${overdue.length > 0 ? `<button type="button" class="sales-ghost-btn" onclick="ddSetPalletAuditView('loans')" style="padding:3px 8px; font-size:11px; color:${col}; border-color:${bd}; font-weight:800;">Xem Nợ</button>` : ''}
+        ${shortCnt > 0 ? `<button type="button" class="sales-ghost-btn" onclick="ddSetPalletSummaryFilter('short')" style="padding:3px 8px; font-size:11px; color:${col}; border-color:${bd}; font-weight:800;">Xem Thiếu</button>` : ''}
+      </div>
+    </div>
+  `;
+}
+
+window.ddCopyPalletOverdueZalo = async function() {
+  const sc = ddGetActiveScopeInfo();
+  const daysFn = typeof window.parseFleetDaysLeft === 'function' ? window.parseFleetDaysLeft : null;
+  const list = (_ddPalletLoansCache || []).filter(ln => {
+    if (ln.status !== 'open' || !ddMatchActiveScope(ln, sc) || !ln.dueDate || !daysFn) return false;
+    const dLeft = daysFn(ln.dueDate);
+    return dLeft !== null && dLeft <= 2;
+  }).sort((a, b) => daysFn(a.dueDate) - daysFn(b.dueDate));
+
+  if (list.length === 0) return alert('Hiện không có phiếu Nợ Pallet nào quá hạn hoặc sắp đến hạn.');
+
+  const lines = [
+    `NHẮC THU HỒI PALLET QUÁ HẠN / SẮP ĐẾN HẠN (${formatDateDDMMYYYY(ddGetTodayVnYmd())})`,
+    `Đề nghị anh em tài xế & giao nhận kiểm tra thu hồi các phiếu Pallet sau về kho:`
+  ];
+  list.forEach((ln, i) => {
+    const rem = Math.max(0, Number(ln.qty || 0) - Number(ln.returnedQty || 0));
+    const dLeft = daysFn(ln.dueDate);
+    const dueTag = dLeft < 0 ? `QUÁ HẠN ${Math.abs(dLeft)} ngày` : (dLeft === 0 ? 'HẠN HÔM NAY' : `còn ${dLeft} ngày`);
+    lines.push(`${i + 1}. ${ln.borrowerName}: còn nợ ${rem} cái [${ln.palletCode}] (${ln.unitName}/${ln.warehouseName}) — ${dueTag} (hạn ${formatDateDDMMYYYY(ln.dueDate)})`);
+  });
+
+  const text = lines.join('\n');
+  try {
+    await navigator.clipboard.writeText(text);
+    if (typeof playSystemSound === 'function') playSystemSound('success');
+    showToast(`Đã copy tin nhắc đòi ${list.length} phiếu Nợ Pallet (dán vào Zalo)!`, 'success', 2800);
+  } catch (_) {
+    ddOpenMiniFormModal({
+      title: 'Tin nhắc thu hồi Pallet',
+      submitLabel: 'Đóng',
+      fieldsHtml: `<textarea rows="9" readonly onclick="this.select()" style="margin:0; padding:10px; font-size:13px;">${window.escHtml(text)}</textarea>`,
+      onSubmit: () => true
+    });
+  }
+};
+
+window.ddCopySinglePalletLoanZalo = async function(loanId) {
+  const ln = (_ddPalletLoansCache || []).find(x => x.id === loanId);
+  if (!ln) return;
+  const rem = Math.max(0, Number(ln.qty || 0) - Number(ln.returnedQty || 0));
+  const daysFn = typeof window.parseFleetDaysLeft === 'function' ? window.parseFleetDaysLeft : null;
+  const dLeft = ln.dueDate && daysFn ? daysFn(ln.dueDate) : null;
+  const dueTag = dLeft !== null && dLeft < 0
+    ? `đã quá hạn ${Math.abs(dLeft)} ngày (hạn ${formatDateDDMMYYYY(ln.dueDate)})`
+    : `hạn thu hồi ${formatDateDDMMYYYY(ln.dueDate)}`;
+
+  const msg = [
+    `NHẮC THU HỒI PALLET — ${ln.borrowerName}`,
+    `Kho ${ln.unitName} / ${ln.warehouseName} nhắc phiếu mượn ${rem} cái [${ln.palletCode}] ${ln.palletName || ''} (giao ngày ${formatDateDDMMYYYY(ln.loanDate)}), hiện ${dueTag}.`,
+    `Vui lòng sắp xếp chở Pallet trả về kho và báo lại để kho gạch sổ.`
+  ].join('\n');
+
+  // Tìm thử SĐT tài xế nếu khớp biển số trong tab Đội Xe để mở thẳng Zalo
+  let phone = '';
+  const normB = String(ln.borrowerName || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (normB && Array.isArray(window.fleetVehicles) && typeof window.resolveVehicleDriver === 'function') {
+    const hitVeh = window.fleetVehicles.find(v => {
+      const np = String(v?.plateNumber || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+      return np.length >= 4 && normB.includes(np);
+    });
+    if (hitVeh) phone = String(window.resolveVehicleDriver(hitVeh)?.phone || '').replace(/[^0-9]/g, '');
+  }
+
+  try {
+    await navigator.clipboard.writeText(msg);
+    if (typeof playSystemSound === 'function') playSystemSound('success');
+    if (phone) {
+      showToast(`Đã copy tin nhắc đòi ${rem} Pallet — đang mở Zalo ${ln.borrowerName}!`, 'success', 3200);
+      window.open(`https://zalo.me/${phone}`, '_blank');
+    } else {
+      showToast(`Đã copy tin nhắc đòi ${rem} Pallet của ${ln.borrowerName} (dán vào Zalo)!`, 'success', 2800);
+    }
+  } catch (_) {
+    ddOpenMiniFormModal({
+      title: `Nhắc thu hồi Pallet — ${ln.borrowerName}`,
+      submitLabel: 'Đóng',
+      fieldsHtml: `<textarea rows="7" readonly onclick="this.select()" style="margin:0; padding:10px; font-size:13px;">${window.escHtml(msg)}</textarea>`,
+      onSubmit: () => true
+    });
+  }
+};
+
+// Tự chạy nền 1 lần sau khi đăng nhập (trễ 3.5s để không làm chậm mở app) để hiện chấm đỏ ngay như tab Đội Xe
+(function ddSchedulePalletBadgeInit() {
+  let tries = 0;
+  const timer = setInterval(() => {
+    tries++;
+    if (currentUser && typeof ddCanAuditWarehouse === 'function') {
+      clearInterval(timer);
+      if (ddCanAuditWarehouse()) {
+        setTimeout(() => {
+          window.ddSyncPalletLedgerFromCloud(false).catch(() => {});
+        }, 3500);
+      }
+    } else if (tries >= 30) {
+      clearInterval(timer);
+    }
+  }, 500);
+})();
+  // =========================================================================
 // CÔNG CỤ ADMIN: HOÀN TÁC CHỨNG TỪ SỔ CÁI • XÓA Nợ Pallet • RESET DỮ LIỆU TEST
 // =========================================================================
 window.ddRevertPalletMovement = async function(movId) {
@@ -35812,6 +36048,7 @@ window.ddOpenPalletAssetAuditModal = async function(forceCloudSync = false) {
           ${(isOpen || isAdmin) ? `
             <div class="sogoc-actions-row" style="margin-top:8px;">
               ${isAdmin ? `<button type="button" class="sales-ghost-btn" style="color:#E11D48; border-color:rgba(225,29,72,0.25);" onclick="ddDeletePalletLoan('${window.escJsStr(ln.id)}')"><i class="fa-solid fa-trash"></i> Xóa</button>` : ''}
+              ${isOpen ? `<button type="button" class="sales-ghost-btn" style="color:#0068FF; border-color:rgba(0,104,255,0.28);" onclick="ddCopySinglePalletLoanZalo('${window.escJsStr(ln.id)}')"><i class="fa-solid fa-paper-plane"></i> Nhắc Zalo</button>` : ''}
               ${isOpen ? `<button type="button" class="sales-cta-btn primary" onclick="ddOpenPalletLoanReturnForm('${window.escJsStr(ln.id)}')"><i class="fa-solid fa-rotate-left"></i> Thu hồi Pallet</button>` : ''}
             </div>
           ` : ''}
@@ -36013,24 +36250,28 @@ window.ddOpenPalletAssetAuditModal = async function(forceCloudSync = false) {
     bodyHtml = subFilterHtml + cardsHtml;
   }
 
-  ddOpenWarehouseModal(
-    `<i class="fa-solid fa-pallet" style="color:#D97706;"></i> ${canAudit ? 'Sổ Cái Pallet' : 'Kiểm Đếm Pallet'}`,
-    bodyHtml,
-    { isFullscreen: true, subHeadHtml }
-  );
+  const alertBannerHtml = ddBuildPalletAlertBannerHtml(rows, openLoans, canAudit);
+if (alertBannerHtml) bodyHtml = alertBannerHtml + bodyHtml;
 
-  // Khóa cố định chiều cao khung cửa sổ để chuyển tab đứng yên tuyệt đối
-  const lockModalHeight = () => {
-    document.querySelectorAll('.modal-content.fullscreen-modal').forEach(el => {
-      if (el.offsetParent !== null) {
-        const isMob = window.innerWidth <= 640;
-        el.style.height = isMob ? '100dvh' : 'min(88vh, 760px)';
-        el.style.maxHeight = isMob ? '100dvh' : '90vh';
-      }
-    });
-  };
-  lockModalHeight();
-  requestAnimationFrame(lockModalHeight);
+ddOpenWarehouseModal(
+  `<i class="fa-solid fa-pallet" style="color:#D97706;"></i> ${canAudit ? 'Sổ Cái Pallet' : 'Kiểm Đếm Pallet'}`,
+  bodyHtml,
+  { isFullscreen: true, subHeadHtml }
+);
+
+// Khóa cố định chiều cao khung cửa sổ để chuyển tab đứng yên tuyệt đối
+const lockModalHeight = () => {
+  document.querySelectorAll('.modal-content.fullscreen-modal').forEach(el => {
+    if (el.offsetParent !== null) {
+      const isMob = window.innerWidth <= 640;
+      el.style.height = isMob ? '100dvh' : 'min(88vh, 760px)';
+      el.style.maxHeight = isMob ? '100dvh' : '90vh';
+    }
+  });
+};
+lockModalHeight();
+requestAnimationFrame(lockModalHeight);
+if (typeof window.recalculatePalletAlertBadge === 'function') window.recalculatePalletAlertBadge();
 };
 </script>
 </body>
