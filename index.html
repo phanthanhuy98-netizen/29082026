@@ -33518,7 +33518,7 @@ function ddSavePalletAuditState(state) {
   ddWriteLocalJson(DD_PALLET_AUDIT_KEY, state);
 }
 
-// Đồng bộ 1 nguồn chuẩn từ Firestore (Cây Đơn vị/Kho + Vỏ Pallet + Nợ vỏ + Sổ cái)
+// Đồng bộ 1 nguồn chuẩn từ Firestore (Cây Đơn vị/Kho + Vỏ Pallet + Lượt đếm + Nợ vỏ + Sổ cái)
 window.ddSyncPalletLedgerFromCloud = async function(force = false) {
   if (!currentUser) return;
   if (_ddPalletCloudLoading) return;
@@ -33528,12 +33528,17 @@ window.ddSyncPalletLedgerFromCloud = async function(force = false) {
   try {
     await window.ddSyncWarehouseTreeFromCloud(force);
     const canAudit = ddCanAuditWarehouse();
-    const tasks = [getDocs(collection(db, 'palletAssets'))];
+    const myUid = authSvc?.currentUser?.uid || currentUser?.uid || '';
+
+    const tasks = [
+      getDocs(collection(db, 'palletAssets')),
+      getDocs(query(collection(db, 'palletCountLogs'), limit(300))).catch(() => null)
+    ];
     if (canAudit) {
       tasks.push(getDocs(query(collection(db, 'palletLoans'), limit(200))));
       tasks.push(getDocs(query(collection(db, 'palletMovements'), limit(150))));
     }
-    const [aSnap, lSnap, mSnap] = await Promise.all(tasks);
+    const [aSnap, cSnap, lSnap, mSnap] = await Promise.all(tasks);
 
     const cloudAssets = aSnap.docs
       .map(d => ({ id: d.id, ...(d.data() || {}) }))
@@ -33543,7 +33548,6 @@ window.ddSyncPalletLedgerFromCloud = async function(force = false) {
     const localState = ddGetPalletAuditState();
     if (cloudAssets.length > 0) {
       localState.catalog = cloudAssets;
-      ddSavePalletAuditState(localState);
     } else if (canAudit && localState.catalog.length > 0) {
       const nowIso = new Date().toISOString();
       const batch = writeBatch(db);
@@ -33552,6 +33556,37 @@ window.ddSyncPalletLedgerFromCloud = async function(force = false) {
       });
       await batch.commit().catch(() => {});
     }
+
+    // Đồng bộ 2 chiều Lượt đếm Vỏ Pallet (giữ lại lượt đếm offline/cũ trên ĐT và tự đẩy lên Cloud)
+    if (cSnap) {
+      const cloudLogs = cSnap.docs.map((d, i) => ({
+        ...ddNormalizePalletCountLog({ id: d.id, ...(d.data() || {}) }, i),
+        syncedCloud: true
+      }));
+      const cloudIdSet = new Set(cloudLogs.map(x => x.id));
+      const pendingLocal = (localState.logs || []).filter(l => l && !l.syncedCloud && !cloudIdSet.has(l.id));
+
+      if (pendingLocal.length > 0 && navigator.onLine && ddCanUseStockCount()) {
+        try {
+          for (let i = 0; i < pendingLocal.length; i += 350) {
+            const chunk = pendingLocal.slice(i, i + 350);
+            const batch = writeBatch(db);
+            chunk.forEach(l => {
+              const payload = { ...l, createdUid: l.createdUid || myUid, syncedCloud: true };
+              batch.set(doc(db, 'palletCountLogs', l.id), payload, { merge: true });
+              Object.assign(l, payload);
+            });
+            await batch.commit();
+          }
+        } catch (_) {}
+      }
+
+      localState.logs = [...cloudLogs, ...pendingLocal].sort((a, b) =>
+        String(b.countedAt || '').localeCompare(String(a.countedAt || ''))
+      );
+    }
+
+    ddSavePalletAuditState(localState);
 
     if (canAudit) {
       _ddPalletLoansCache = lSnap
@@ -34543,6 +34578,14 @@ window.ddOpenPalletTypeFormModal = function(editPalletId = '') {
       <div>
         <input type="text" name="note" value="${window.escHtml(item?.note || '')}" placeholder="Ghi chú kích thước, màu sắc..." style="margin:0; padding:8px; font-size:13.5px;">
       </div>
+      ${(item && isAdmin) ? `
+        <div style="border-top:1px dashed var(--card-border); padding-top:8px; margin-top:2px; display:flex; justify-content:space-between; align-items:center; gap:8px;">
+          <span style="font-size:11px; color:var(--text-muted);">Không còn dùng loại này?</span>
+          <button type="button" class="sales-ghost-btn" style="padding:4px 9px; font-size:11.5px; color:#E11D48; border-color:rgba(225,29,72,0.3);" onclick="document.getElementById('ddWhMiniFormWrap')?.remove(); ddDeletePalletType('${window.escJsStr(item.id)}')">
+            <i class="fa-solid fa-trash"></i> Xóa loại Pallet
+          </button>
+        </div>
+      ` : ''}
     `,
     onSubmit: (form) => {
       const code = String(form.code.value || '').trim().toUpperCase();
@@ -34717,6 +34760,7 @@ window.ddOpenPalletCountLogForm = function(palletId = '', editLogId = '') {
       if (rRes.isFormula) formulaParts.push(`Sửa: ${String(form.repairRaw.value).trim()}`);
       if (bRes.isFormula) formulaParts.push(`Hỏng: ${String(form.brokenRaw.value).trim()}`);
 
+      const myUid = authSvc?.currentUser?.uid || currentUser?.uid || '';
       const logObj = ddNormalizePalletCountLog({
         id: editLog ? editLog.id : ('plog_' + Date.now() + '_' + Math.random().toString(36).slice(2, 5)),
         palletId: form.palletId.value,
@@ -34730,8 +34774,10 @@ window.ddOpenPalletCountLogForm = function(palletId = '', editLogId = '') {
         formula: formulaParts.join(' | '),
         note: String(form.note.value || '').trim(),
         countedAt: new Date().toISOString(),
+        createdUid: editLog ? (editLog.createdUid || myUid) : myUid,
         counterCode: currentUser?.code || '',
-        counterName: currentUser?.name || ''
+        counterName: currentUser?.name || '',
+        syncedCloud: false
       });
 
       const s = ddGetPalletAuditState();
@@ -34746,14 +34792,36 @@ window.ddOpenPalletCountLogForm = function(palletId = '', editLogId = '') {
       playSystemSound('success');
       showToast(`Đã ghi nhận ${totalQty} vỏ tại [${res.unitName} / ${res.warehouseName}].`, 'success', 2200);
       ddOpenPalletAssetAuditModal();
+
+      setDoc(doc(db, 'palletCountLogs', logObj.id), { ...logObj, syncedCloud: true }, { merge: true })
+        .then(() => {
+          const st2 = ddGetPalletAuditState();
+          const hit = st2.logs.find(x => x.id === logObj.id);
+          if (hit) { hit.syncedCloud = true; ddSavePalletAuditState(st2); }
+        })
+        .catch(() => {
+          showToast('Đã lưu tạm trên máy (chưa đồng bộ đám mây — kiểm tra mạng/Rules).', 'warning', 2800);
+        });
       return true;
     }
   });
 };
 
-window.ddDeletePalletCountLog = function(logId) {
+window.ddDeletePalletCountLog = async function(logId) {
   if (!ddCanUseStockCount()) return;
   const s = ddGetPalletAuditState();
+  const target = s.logs.find(l => l.id === logId);
+  if (!target) return;
+  const myUid = authSvc?.currentUser?.uid || currentUser?.uid || '';
+  if (!ddCanAuditWarehouse() && target.createdUid && target.createdUid !== myUid) {
+    return alert('⛔ Bạn chỉ có quyền xóa lượt đếm do chính mình nhập!');
+  }
+
+  try {
+    await deleteDoc(doc(db, 'palletCountLogs', logId));
+  } catch (err) {
+    if (target.syncedCloud) return alert('⛔ Không xóa được trên đám mây: ' + err.message);
+  }
   s.logs = s.logs.filter(l => l.id !== logId);
   ddSavePalletAuditState(s);
   ddOpenPalletAssetAuditModal();
@@ -34762,15 +34830,36 @@ window.ddDeletePalletCountLog = function(logId) {
 window.ddClearPalletAuditLogsOnly = async function() {
   if (!ddCanUseStockCount()) return;
   const sc = ddGetActiveScopeInfo();
+  const canAudit = ddCanAuditWarehouse();
+  const myUid = authSvc?.currentUser?.uid || currentUser?.uid || '';
+
+  const s = ddGetPalletAuditState();
+  const targets = s.logs.filter(l =>
+    ddMatchActiveScope(l, sc) && (canAudit || !l.createdUid || l.createdUid === myUid)
+  );
+  if (targets.length === 0) return alert('Không có lượt đếm nào thuộc quyền xóa của bạn trong phạm vi này.');
+
   const msg = sc.mode !== 'all'
-    ? `Xóa toàn bộ lượt đếm trên máy thuộc [${sc.label}] để kiểm kỳ mới?\n(Tồn sổ đám mây, Sổ nợ vỏ & các kho khác vẫn giữ nguyên)`
-    : 'Xóa toàn bộ lượt đếm trên máy để kiểm kỳ mới?\n(Tồn sổ đám mây & Sổ nợ vỏ vẫn giữ nguyên)';
+    ? `Xóa ${targets.length} lượt đếm thuộc [${sc.label}] trên toàn bộ các thiết bị để kiểm kỳ mới?\n(Tồn sổ, Nợ vỏ & Sổ cái vẫn giữ nguyên)`
+    : `Xóa ${targets.length} lượt đếm trên toàn bộ các thiết bị để kiểm kỳ mới?\n(Tồn sổ, Nợ vỏ & Sổ cái vẫn giữ nguyên)`;
   const ok = await window.showCustomConfirm('Đếm Kỳ Mới', msg, 'fa-rotate-left', 'Xóa lượt đếm', 'Hủy');
   if (!ok) return;
-  const s = ddGetPalletAuditState();
-  s.logs = sc.mode !== 'all' ? s.logs.filter(l => !ddMatchActiveScope(l, sc)) : [];
-  ddSavePalletAuditState(s);
-  ddOpenPalletAssetAuditModal();
+
+  try {
+    for (let i = 0; i < targets.length; i += 350) {
+      const batch = writeBatch(db);
+      targets.slice(i, i + 350).forEach(l => batch.delete(doc(db, 'palletCountLogs', l.id)));
+      await batch.commit();
+    }
+    const delIds = new Set(targets.map(x => x.id));
+    s.logs = s.logs.filter(l => !delIds.has(l.id));
+    ddSavePalletAuditState(s);
+    playSystemSound('success');
+    showToast(`Đã làm sạch ${targets.length} lượt đếm trên đám mây để bắt đầu kỳ mới.`, 'success', 2600);
+    ddOpenPalletAssetAuditModal();
+  } catch (err) {
+    alert('⛔ Lỗi xóa lượt đếm trên đám mây: ' + err.message);
+  }
 };
 
 window.ddHandleMergePalletAuditFiles = async function(ev) {
@@ -34782,8 +34871,9 @@ window.ddHandleMergePalletAuditFiles = async function(ev) {
 
   const sc = ddGetActiveScopeInfo();
   const s = ddGetPalletAuditState();
+  const myUid = authSvc?.currentUser?.uid || currentUser?.uid || '';
   const seenLogIds = new Set(s.logs.map(l => l.id));
-  let added = 0;
+  const addedLogs = [];
 
   for (const file of files) {
     try {
@@ -34822,7 +34912,7 @@ window.ddHandleMergePalletAuditFiles = async function(ev) {
         const wName = String(pick(['kho', 'ten kho', 'kho nho'])).trim() || sc.whName;
         const res = ddResolveUnitWarehouse(uName, wName);
 
-        s.logs.unshift(ddNormalizePalletCountLog({
+        const newLog = ddNormalizePalletCountLog({
           id: logId, palletId: pal.id,
           unitId: res.unitId, unitName: res.unitName,
           warehouseId: res.warehouseId, warehouseName: res.warehouseName,
@@ -34831,19 +34921,31 @@ window.ddHandleMergePalletAuditFiles = async function(ev) {
           formula: String(pick(['cong thuc'])).trim(),
           note: String(pick(['ghi chu'])).trim(),
           countedAt: new Date().toISOString(),
+          createdUid: myUid,
           counterCode: '',
-          counterName: String(pick(['nguoi kiem']) || file.name).trim()
-        }));
+          counterName: String(pick(['nguoi kiem']) || file.name).trim(),
+          syncedCloud: true
+        });
+        s.logs.unshift(newLog);
+        addedLogs.push(newLog);
         seenLogIds.add(logId);
-        added++;
       });
     } catch (_) {}
   }
 
-  if (added === 0) return alert('⚠️ Không đọc thêm được lượt kiểm vỏ Pallet mới nào từ file vừa chọn.');
+  if (addedLogs.length === 0) return alert('⚠️ Không đọc thêm được lượt kiểm vỏ Pallet mới nào từ file vừa chọn.');
+
+  try {
+    for (let i = 0; i < addedLogs.length; i += 350) {
+      const batch = writeBatch(db);
+      addedLogs.slice(i, i + 350).forEach(l => batch.set(doc(db, 'palletCountLogs', l.id), l, { merge: true }));
+      await batch.commit();
+    }
+  } catch (_) {}
+
   ddSavePalletAuditState(s);
   playSystemSound('success');
-  showToast(`Đã gộp thêm ${added} lượt kiểm vỏ Pallet từ ${files.length} file!`, 'success', 2600);
+  showToast(`Đã gộp & đồng bộ đám mây ${addedLogs.length} lượt kiểm từ ${files.length} file!`, 'success', 2600);
   ddOpenPalletAssetAuditModal();
 };
 
@@ -35327,10 +35429,10 @@ window.ddOpenPalletAssetAuditModal = async function(forceCloudSync = false) {
             </div>
           ` : ''}
 
-          <div class="sogoc-actions-row" style="margin-top:8px;">
+          <div class="sogoc-actions-row" style="margin-top:8px; flex-wrap:wrap;">
             ${canAudit ? `<button type="button" class="sales-ghost-btn" onclick="ddOpenPalletPurchaseForm('${safeId}')"><i class="fa-solid fa-cart-plus" style="color:#059669;"></i> Mua</button>` : ''}
+            ${isAdmin ? `<button type="button" class="sales-ghost-btn" style="color:#E11D48; border-color:rgba(225,29,72,0.28);" onclick="ddOpenPalletDisposeForm('${safeId}')"><i class="fa-solid fa-ban"></i> Hư hỏng</button>` : ''}
             ${canAudit ? `<button type="button" class="sales-ghost-btn" onclick="ddOpenPalletTypeFormModal('${safeId}')"><i class="fa-solid fa-sliders" style="color:var(--primary);"></i> Sửa</button>` : ''}
-            ${isAdmin ? `<button type="button" class="sales-ghost-btn" style="color:#E11D48; border-color:rgba(225,29,72,0.22);" onclick="ddDeletePalletType('${safeId}')"><i class="fa-solid fa-trash"></i></button>` : ''}
             <button type="button" class="sales-cta-btn primary" onclick="ddOpenPalletCountLogForm('${safeId}')"><i class="fa-solid fa-plus"></i> Đếm</button>
           </div>
         </div>
